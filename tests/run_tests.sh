@@ -344,6 +344,13 @@ expect_ok "depth limit configurable" "٢٠٤٨
 اطبع(حد_عمق_النداء(٢٠٤٨))'
 expect_ok "null prints" "عدم" 'اطبع(عدم)'
 
+# ---- التشكيل لا يغيّر الكلمات المحجوزة ----
+expect_ok "diacritics ignored in keywords" "٧" 'داله ف() صحيح:
+    أعد ٧
+اطبع(ف())'
+expect_ok "diacritics ignored in declarations" "٩" 'متغيّر س = ٩
+اطبع(س)'
+
 # ---- البلوك ١: المحلل يبلّغ حتى ثلاثة أخطاء ----
 printf 'متغير أ: صحيح =\nمتغير ب: صحيح =\nمتغير ج: صحيح =\n' > "$TMP/three.tbn"
 if "$TIBYAN" check "$TMP/three.tbn" 2>"$TMP/err"; then

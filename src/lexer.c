@@ -304,6 +304,32 @@ TokenList lex_source_lenient(const char *file, const char *src) {
     return l;
 }
 
+/* توحيد للمقارنة فقط: يزيل التشكيل والتطويل ويوحّد الألف والياء والتاء
+   المربوطة، حتى لا تعتمد الكلمات المحجوزة على شكل الحروف. النص الأصلي
+   يبقى كما هو في الرسائل والمخرجات. */
+static void norm_kw(const char *in, char *out, size_t cap) {
+    const unsigned char *p = (const unsigned char *)in;
+    size_t o = 0;
+    while (*p && o + 2 < cap) {
+        if (p[0] == 0xD9 && p[1] >= 0x8B && p[1] <= 0x92) { p += 2; continue; }
+        if (p[0] == 0xD9 && p[1] == 0x80) { p += 2; continue; }
+        if (p[0] == 0xD8 && (p[1] == 0xA2 || p[1] == 0xA3 || p[1] == 0xA5)) {
+            out[o++] = (char)0xD8; out[o++] = (char)0xA7; p += 2; continue;
+        }
+        if (p[0] == 0xD9 && p[1] == 0xB1) {
+            out[o++] = (char)0xD8; out[o++] = (char)0xA7; p += 2; continue;
+        }
+        if (p[0] == 0xD9 && p[1] == 0x89) {
+            out[o++] = (char)0xD9; out[o++] = (char)0x8A; p += 2; continue;
+        }
+        if (p[0] == 0xD8 && p[1] == 0xA9) {
+            out[o++] = (char)0xD9; out[o++] = (char)0x87; p += 2; continue;
+        }
+        out[o++] = (char)*p++;
+    }
+    out[o] = 0;
+}
+
 TokenList lex_source(const char *file, const char *src) {
     TokenList l = {0};
     const unsigned char *s = (const unsigned char *)src;
@@ -584,6 +610,18 @@ TokenList lex_source(const char *file, const char *src) {
             for (int k = 0; KEYWORDS[k].kw; k++) {
                 if (strcmp(txt, KEYWORDS[k].kw) == 0) {
                     t.kind = KEYWORDS[k].kind; t.type = KEYWORDS[k].type; found = true; break;
+                }
+            }
+            if (!found) {
+                /* مطابقة بلا تشكيل: «أعد» و«أعِد» و«اعد» كلمة واحدة */
+                char a[128], b[128];
+                norm_kw(txt, a, sizeof a);
+                for (int k = 0; KEYWORDS[k].kw; k++) {
+                    norm_kw(KEYWORDS[k].kw, b, sizeof b);
+                    if (strcmp(a, b) == 0) {
+                        t.kind = KEYWORDS[k].kind; t.type = KEYWORDS[k].type;
+                        found = true; break;
+                    }
                 }
             }
             if (!found) { t.kind = TK_IDENT; t.text = txt; } else tibyan_xfree(txt);
