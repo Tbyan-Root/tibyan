@@ -1,0 +1,137 @@
+#include "stdlib.h"
+#include <string.h>
+
+/* ٩ مكتبات قياسية: نظام، ملفات، نصوص، مجموعات، شبكة، بيانات، تشفير، وقت، حساب
+   ٣ مكتبات رسمية: رياضيات (٨ وحدات)، رسوميات، واجهات */
+static const char *LIBS[] = {
+    "نظام", "ملفات", "نصوص", "مجموعات", "شبكة", "بيانات", "تشفير", "وقت", "حساب",
+    "رياضيات", "رسوميات", "واجهات", NULL
+};
+
+bool tibyan_is_stdlib(const char *name) {
+    for (int i = 0; LIBS[i]; i++)
+        if (strcmp(LIBS[i], name) == 0) return true;
+    return false;
+}
+
+#define B(lib, name, csym, ret, ...) \
+    { lib, name, csym, ret, { __VA_ARGS__ }, \
+      (int)(sizeof((Type[]){ __VA_ARGS__ }) / sizeof(Type)) }
+#define B0(lib, name, csym, ret) { lib, name, csym, ret, { TY_UNKNOWN }, 0 }
+
+static const Builtin BUILTINS[] = {
+    /* دائمًا متاحة */
+    B0(NULL, "ذاكرة_حية", "tbn_live_objects", TY_INT),
+    B0(NULL, "اقرأ", "tbn_read_line", TY_STRING),
+    B(NULL, "تأكد", "tbn_assert", TY_VOID, TY_BOOL, TY_STRING),
+    B(NULL, "تحويل_نص", "tbn_value_to_str", TY_STRING, TY_ANY),
+    B(NULL, "حد_عمق_النداء", "tbn_set_max_call_depth", TY_INT, TY_INT),
+    B0(NULL, "أرقام_عربية", "tbn_digits_arabic", TY_VOID),
+    B0(NULL, "أرقام_غربية", "tbn_digits_western", TY_VOID),
+    /* نظام */
+    B0("نظام", "وسائط", "tbn_sys_args", TY_LIST),
+    B("نظام", "بيئة", "tbn_sys_env", TY_STRING, TY_STRING),
+    B("نظام", "تشغيل", "tbn_sys_run", TY_INT, TY_STRING),
+    B("نظام", "خروج", "tbn_sys_exit", TY_VOID, TY_INT),
+    B0("نظام", "مجلد_حالي", "tbn_sys_cwd", TY_STRING),
+    B("نظام", "نوم", "tbn_sleep_ms", TY_VOID, TY_INT),
+    /* ملفات */
+    B("ملفات", "قراءة_ملف", "tbn_file_read", TY_STRING, TY_STRING),
+    B("ملفات", "كتابة_ملف", "tbn_file_write", TY_BOOL, TY_STRING, TY_STRING),
+    B("ملفات", "وجود_ملف", "tbn_file_exists", TY_BOOL, TY_STRING),
+    B("ملفات", "حذف_ملف", "tbn_file_delete", TY_BOOL, TY_STRING),
+    B("ملفات", "إلحاق_ملف", "tbn_file_append", TY_BOOL, TY_STRING, TY_STRING),
+    /* نصوص */
+    B("نصوص", "طول_نص", "tbn_str_len", TY_INT, TY_STRING),
+    B("نصوص", "جزء_نص", "tbn_str_sub", TY_STRING, TY_STRING, TY_INT, TY_INT),
+    B("نصوص", "يحتوي_نص", "tbn_str_contains", TY_BOOL, TY_STRING, TY_STRING),
+    B("نصوص", "استبدال_نص", "tbn_str_replace", TY_STRING, TY_STRING, TY_STRING, TY_STRING),
+    B("نصوص", "تقسيم_نص", "tbn_str_split", TY_LIST, TY_STRING, TY_STRING),
+    B("نصوص", "رقم_إلى_نص", "tbn_num_to_str", TY_STRING, TY_DOUBLE),
+    B("نصوص", "صحيح_إلى_نص", "tbn_int_to_str", TY_STRING, TY_INT),
+    B("نصوص", "نص_إلى_رقم", "tbn_str_to_num", TY_DOUBLE, TY_STRING),
+    B("نصوص", "نص_إلى_صحيح", "tbn_str_to_int", TY_INT, TY_STRING),
+    B("نصوص", "حروف_كبيرة", "tbn_str_upper", TY_STRING, TY_STRING),
+    B("نصوص", "حروف_صغيرة", "tbn_str_lower", TY_STRING, TY_STRING),
+    B("نصوص", "قص_نص", "tbn_str_trim", TY_STRING, TY_STRING),
+    /* مجموعات */
+    B("مجموعات", "طول_قائمة", "tbn_list_len", TY_INT, TY_LIST),
+    B("مجموعات", "أضف", "tbn_list_push", TY_VOID, TY_LIST, TY_ANY),
+    B("مجموعات", "احذف_أخير", "tbn_list_pop", TY_ANY, TY_LIST),
+    B("مجموعات", "يحتوي_قائمة", "tbn_list_contains", TY_BOOL, TY_LIST, TY_ANY),
+    B("مجموعات", "عكس_قائمة", "tbn_list_reverse", TY_LIST, TY_LIST),
+    B("مجموعات", "فرز_قائمة", "tbn_list_sort", TY_LIST, TY_LIST),
+    B("مجموعات", "دمج_قائمة", "tbn_list_join", TY_STRING, TY_LIST, TY_STRING),
+    B("مجموعات", "طول_قاموس", "tbn_map_len", TY_INT, TY_MAP),
+    B("مجموعات", "مفاتيح_قاموس", "tbn_map_keys", TY_LIST, TY_MAP),
+    B("مجموعات", "يحتوي_قاموس", "tbn_map_contains", TY_BOOL, TY_MAP, TY_STRING),
+    B("مجموعات", "احذف_قاموس", "tbn_map_delete", TY_BOOL, TY_MAP, TY_STRING),
+    /* شبكة */
+    B("شبكة", "جلب_رابط", "tbn_net_get", TY_STRING, TY_STRING),
+    /* بيانات */
+    B("بيانات", "جيسون_قيمة", "tbn_json_get", TY_ANY, TY_STRING, TY_STRING),
+    B("بيانات", "جيسون_نص", "tbn_json_escape", TY_STRING, TY_STRING),
+    B("بيانات", "سطر_بيانات", "tbn_csv_line", TY_LIST, TY_STRING),
+    /* تشفير */
+    B("تشفير", "بصمة_شا256", "tbn_sha256_hex", TY_STRING, TY_STRING),
+    B("تشفير", "ترميز_قاعدة64", "tbn_base64_encode", TY_STRING, TY_STRING),
+    B("تشفير", "فك_قاعدة64", "tbn_base64_decode", TY_STRING, TY_STRING),
+    /* وقت */
+    B0("وقت", "الآن", "tbn_time_now", TY_INT),
+    B0("وقت", "وقت_نص", "tbn_time_text", TY_STRING),
+    B("وقت", "نوم_وقت", "tbn_sleep_ms", TY_VOID, TY_INT),
+    /* حساب */
+    B("حساب", "جذر", "tbn_math_sqrt", TY_DOUBLE, TY_DOUBLE),
+    B("حساب", "مطلق", "tbn_math_abs", TY_DOUBLE, TY_DOUBLE),
+    B("حساب", "مطلق_صحيح", "tbn_math_abs_i", TY_INT, TY_INT),
+    B("حساب", "تقريب", "tbn_math_round", TY_INT, TY_DOUBLE),
+    B("حساب", "أرضية", "tbn_math_floor", TY_INT, TY_DOUBLE),
+    B("حساب", "سقف", "tbn_math_ceil", TY_INT, TY_DOUBLE),
+    B("حساب", "أكبر_عدد", "tbn_math_max", TY_DOUBLE, TY_DOUBLE, TY_DOUBLE),
+    B("حساب", "أصغر_عدد", "tbn_math_min", TY_DOUBLE, TY_DOUBLE, TY_DOUBLE),
+    B("حساب", "عشوائي", "tbn_math_random", TY_DOUBLE, TY_DOUBLE, TY_DOUBLE),
+    /* رياضيات — ٨ وحدات: ثوابت، مثلثات، لوغاريتمات، هندسة، إحصاء، جبر، تحليل، متجهات */
+    B0("رياضيات", "ثابت_ط", "tbn_const_pi", TY_DOUBLE),
+    B0("رياضيات", "ثابت_هـ", "tbn_const_e", TY_DOUBLE),
+    B("رياضيات", "جا", "tbn_math_sin", TY_DOUBLE, TY_DOUBLE),
+    B("رياضيات", "جتا", "tbn_math_cos", TY_DOUBLE, TY_DOUBLE),
+    B("رياضيات", "ظا", "tbn_math_tan", TY_DOUBLE, TY_DOUBLE),
+    B("رياضيات", "معكوس_جا", "tbn_math_asin", TY_DOUBLE, TY_DOUBLE),
+    B("رياضيات", "معكوس_جتا", "tbn_math_acos", TY_DOUBLE, TY_DOUBLE),
+    B("رياضيات", "معكوس_ظا", "tbn_math_atan", TY_DOUBLE, TY_DOUBLE),
+    B("رياضيات", "لو_طبيعي", "tbn_math_ln", TY_DOUBLE, TY_DOUBLE),
+    B("رياضيات", "لو_عشري", "tbn_math_log10", TY_DOUBLE, TY_DOUBLE),
+    B("رياضيات", "مساحة_دائرة", "tbn_geo_circle_area", TY_DOUBLE, TY_DOUBLE),
+    B("رياضيات", "محيط_دائرة", "tbn_geo_circle_circ", TY_DOUBLE, TY_DOUBLE),
+    B("رياضيات", "مسافة_نقطتين", "tbn_geo_dist", TY_DOUBLE, TY_DOUBLE, TY_DOUBLE, TY_DOUBLE, TY_DOUBLE),
+    B("رياضيات", "متوسط", "tbn_stat_mean", TY_DOUBLE, TY_LIST),
+    B("رياضيات", "انحراف_معياري", "tbn_stat_std", TY_DOUBLE, TY_LIST),
+    B("رياضيات", "مجموع_قائمة", "tbn_stat_sum", TY_DOUBLE, TY_LIST),
+    B("رياضيات", "محدد_ثنائي", "tbn_alg_det2", TY_DOUBLE, TY_DOUBLE, TY_DOUBLE, TY_DOUBLE, TY_DOUBLE),
+    B("رياضيات", "حل_تربيعية", "tbn_alg_quad", TY_LIST, TY_DOUBLE, TY_DOUBLE, TY_DOUBLE),
+    B("رياضيات", "ضرب_قياسي", "tbn_vec_dot", TY_DOUBLE, TY_LIST, TY_LIST),
+    B("رياضيات", "طول_متجه", "tbn_vec_len", TY_DOUBLE, TY_LIST),
+    /* رسوميات — لوحة نقطية تُحفظ PPM */
+    B("رسوميات", "رسم_جديد", "tbn_gfx_new", TY_VOID, TY_INT, TY_INT),
+    B("رسوميات", "رسم_نقطة", "tbn_gfx_pixel", TY_VOID, TY_INT, TY_INT, TY_INT),
+    B("رسوميات", "رسم_خط", "tbn_gfx_line", TY_VOID, TY_INT, TY_INT, TY_INT, TY_INT),
+    B("رسوميات", "رسم_دائرة", "tbn_gfx_circle", TY_VOID, TY_INT, TY_INT, TY_INT),
+    B("رسوميات", "رسم_مستطيل", "tbn_gfx_rect", TY_VOID, TY_INT, TY_INT, TY_INT, TY_INT),
+    B("رسوميات", "حفظ_رسم", "tbn_gfx_save", TY_BOOL, TY_STRING),
+    /* واجهات — واجهة طرفية تفاعلية */
+    B("واجهات", "نافذة", "tbn_gui_window", TY_STRING, TY_STRING, TY_STRING),
+    B("واجهات", "سؤال", "tbn_gui_prompt", TY_STRING, TY_STRING),
+    B0("واجهات", "مفتاح", "tbn_gui_key", TY_STRING),
+    { NULL, NULL, NULL, TY_UNKNOWN, { TY_UNKNOWN }, 0 }
+};
+
+const Builtin *tibyan_find_builtin(Program *prog, const char *name) {
+    for (int i = 0; BUILTINS[i].name; i++) {
+        if (strcmp(BUILTINS[i].name, name) != 0) continue;
+        if (!BUILTINS[i].lib) return &BUILTINS[i];
+        for (size_t j = 0; j < prog->nlibs; j++)
+            if (strcmp(prog->libs[j], BUILTINS[i].lib) == 0) return &BUILTINS[i];
+        return NULL; /* known but library not imported */
+    }
+    return NULL;
+}
