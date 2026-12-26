@@ -7,7 +7,7 @@
    ٣ مكتبات رسمية: رياضيات (٨ وحدات)، رسوميات، واجهات */
 static const char *LIBS[] = {
     "نظام", "ملفات", "نصوص", "مجموعات", "شبكة", "بيانات", "تشفير", "وقت", "حساب",
-    "رياضيات", "رسوميات", "واجهات", "ويب", "خادم", "تخزين", NULL
+    "رياضيات", "رسوميات", "واجهات", "ويب", "خادم", "تخزين", "قاعدة", NULL
 };
 
 bool tibyan_is_stdlib(const char *name) {
@@ -71,6 +71,7 @@ static const Builtin BUILTINS[] = {
     B("مجموعات", "طول_قاموس", "tbn_map_len", TY_INT, TY_MAP),
     B("مجموعات", "مفاتيح_قاموس", "tbn_map_keys", TY_LIST, TY_MAP),
     B("مجموعات", "يحتوي_قاموس", "tbn_map_contains", TY_BOOL, TY_MAP, TY_STRING),
+    B("مجموعات", "قيمة_قاموس", "tbn_map_get", TY_ANY, TY_MAP, TY_STRING),
     B("مجموعات", "احذف_قاموس", "tbn_map_delete", TY_BOOL, TY_MAP, TY_STRING),
     /* شبكة */
     B("شبكة", "جلب_رابط", "tbn_net_get", TY_STRING, TY_STRING),
@@ -95,6 +96,17 @@ static const Builtin BUILTINS[] = {
     B("بيانات", "جيسون_طول", "tbn_json_len", TY_INT, TY_ANY),
     B("بيانات", "جيسون_فيه", "tbn_json_has", TY_BOOL, TY_ANY, TY_STRING),
     B("بيانات", "جيسون_نص", "tbn_json_escape", TY_STRING, TY_STRING),
+    /* قاعدة: SQLite الجاهزة تحت السطح */
+    B("قاعدة", "قاعدة_افتح", "tbn_db_open", TY_INT, TY_STRING),
+    B("قاعدة", "قاعدة_أغلق", "tbn_db_close", TY_BOOL, TY_INT),
+    B("قاعدة", "قاعدة_نفّذ", "tbn_db_exec", TY_BOOL, TY_INT, TY_STRING),
+    B("قاعدة", "قاعدة_شغّل", "tbn_db_run", TY_BOOL, TY_INT, TY_STRING, TY_LIST),
+    B("قاعدة", "قاعدة_استعلم", "tbn_db_query", TY_LIST, TY_INT, TY_STRING, TY_LIST),
+    B("قاعدة", "قاعدة_صف", "tbn_db_query_one", TY_ANY, TY_INT, TY_STRING, TY_LIST),
+    B("قاعدة", "قاعدة_آخر_معرّف", "tbn_db_last_id", TY_INT, TY_INT),
+    B("قاعدة", "قاعدة_التغييرات", "tbn_db_changes", TY_INT, TY_INT),
+    B("قاعدة", "قاعدة_خطأ", "tbn_db_error_of", TY_STRING, TY_INT),
+    B0("قاعدة", "قاعدة_إصدار", "tbn_db_version", TY_STRING),
     B("بيانات", "سطر_بيانات", "tbn_csv_line", TY_LIST, TY_STRING),
     /* تشفير */
     B("تشفير", "بصمة_شا256", "tbn_sha256_hex", TY_STRING, TY_STRING),

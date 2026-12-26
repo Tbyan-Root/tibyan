@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 int main(int argc, char **argv) {
     const char *in_path = argc > 1 ? argv[1] : "src/runtime_template.c";
@@ -19,8 +20,15 @@ int main(int argc, char **argv) {
     FILE *out = fopen(out_path, "wb");
     if (!out) { fprintf(stderr, "gen_runtime: cannot open %s\n", out_path); free(buf); return 1; }
     int ok = 1;
-    ok &= fputs("/* Generated from runtime_template.c by tools/gen_runtime.c - do not edit */\n", out) >= 0;
-    ok &= fputs("static const char *RUNTIME =\n", out) >= 0;
+    /* اسم المتغير: RUNTIME افتراضيًا، أو الوسيط الثالث (مثال RUNTIME_SQLITE)
+       حتى لا يتعارض أكثر من ملف مولّد في نفس الوحدة */
+    const char *var = argc > 3 ? argv[3] : "RUNTIME";
+    char header[256];
+    snprintf(header, sizeof header,
+             "/* Generated from %s by tools/gen_runtime.c - do not edit */\n", in_path);
+    ok &= fputs(header, out) >= 0;
+    snprintf(header, sizeof header, "static const char *%s =\n", var);
+    ok &= fputs(header, out) >= 0;
     long i = 0;
     while (i < size) {
         ok &= fputc('"', out) != EOF;

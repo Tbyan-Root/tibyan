@@ -1245,6 +1245,9 @@ static void gen_stmts(Stmt *s, Type ret) {
 }
 
 #include "runtime_text.h"
+#include "runtime_sqlite_text.h"
+
+bool tbn_needs_sqlite = false;
 
 static void gen_func_signature(Func *f, bool proto) {
     char *m = mangle_fn(f->name);
@@ -1337,6 +1340,14 @@ void codegen_program(Program *prog, FILE *out) {
     loop_sp = 0; try_depth = 0; cur_ret_type_name = NULL;
     fputs(RUNTIME, out);
     fputc('\n', out);
+    /* قاعدة: نضيف واجهة SQLite فقط لمن استوردها، فلا يدفع غيرها ثمنها */
+    tbn_needs_sqlite = false;
+    for (size_t li = 0; li < prog->nlibs; li++)
+        if (tibyan_name_eq(prog->libs[li], "قاعدة")) tbn_needs_sqlite = true;
+    if (tbn_needs_sqlite) {
+        fputs(RUNTIME_SQLITE, out);
+        fputc('\n', out);
+    }
     /* بنى */
     for (StructDecl *sd = prog->structs; sd; sd = sd->next) {
         char *sm = mangle_name(sd->name);

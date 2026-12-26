@@ -203,7 +203,7 @@ static int compile_tbn(const char *input, const char *output,
     const char *compiler = cc;
     if (!compiler) compiler = getenv("TIBYAN_CC");
     bool windows = target && strcmp(target, "windows") == 0;
-    char *argv[20];
+    char *argv[24];
     int n = 0;
     if (windows && !compiler) {
         /* Prefer zig cc cross-compiler, fall back to mingw. */
@@ -234,8 +234,18 @@ static int compile_tbn(const char *input, const char *output,
 #else
     if (windows) argv[n++] = "-lws2_32";
 #endif
+    /* قاعدة: ربط SQLite الجاهزة في النظام، وبلا حزمة تطوير إن وُجد الرابط المشترك */
+    int sqlite_flag = -1;
+    if (tbn_needs_sqlite) {
+        sqlite_flag = n;
+        argv[n++] = windows ? "-lsqlite3" : "-l:libsqlite3.so.0";
+    }
     argv[n] = NULL;
     int rc = run_cc_quiet(argv);
+    if (rc != 0 && sqlite_flag >= 0 && !windows) {
+        argv[sqlite_flag] = "-lsqlite3"; /* توزيعة فيها رابط التطوير فقط */
+        rc = run_cc_quiet(argv);
+    }
     if (!keep_c) remove(cpath);
     tibyan_arena_end(); /* تحرير كل ذاكرة الترجمة */
     if (rc != 0) {

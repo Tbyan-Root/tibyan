@@ -1,7 +1,7 @@
 # صورة البلاي جراوند: مترجم تبيان كامل مع gcc، وخادم محرر واحد.
 FROM debian:bookworm-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends gcc libc6-dev make ca-certificates \
+ && apt-get install -y --no-install-recommends gcc libc6-dev make ca-certificates libsqlite3-0 \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY . .

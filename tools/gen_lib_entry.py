@@ -16,7 +16,16 @@ entry = '    {"%s",\n' % lib + '\n'.join(lines) + '},\n'
 
 p = 'src/stdlib_tibyan.h'
 h = io.open(p, encoding='utf-8').read()
-start = h.index('    {"%s",' % lib)
+marker_entry = '    {"%s",' % lib
+if marker_entry not in h:
+    # مكتبة جديدة: نضيف مدخلها قبل نهاية المصفوفة
+    tail = '    {NULL, NULL}'
+    i = h.index(tail)
+    h = h[:i] + entry + h[i:]
+    io.open(p, 'w', encoding='utf-8').write(h)
+    print('added %s (%d lines)' % (lib, len(lines)))
+    raise SystemExit(0)
+start = h.index(marker_entry)
 # نهاية المدخل: أول مدخل تالٍ أو نهاية المصفوفة، لا آخر المصفوفة دائمًا
 end = len(h)
 for marker in ('    {"', '    {NULL, NULL}'):
