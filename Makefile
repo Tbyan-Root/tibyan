@@ -28,10 +28,22 @@ tibyan: $(SRC) $(HDR) VERSION
 editor-test: src/editor.c src/lexer.c src/loader.c src/stdlib.c src/parser.c $(HDR)
 	$(CC) $(CFLAGS) -DTIBYAN_EDITOR_TEST -o $@ src/editor.c src/lexer.c src/loader.c src/stdlib.c src/parser.c -lm
 
-test: tibyan editor-test
+test: tibyan editor-test playground/playground
 	./editor-test
 	sh tests/run_tests.sh ./tibyan
 	sh tests/packages_test.sh ./tibyan
+	sh tests/playground_test.sh ./tibyan
+
+
+# ---- بلاي جراوند: خادم محلي يشغّل المترجم الحقيقي ----
+playground/playground: playground/server.c
+	$(CC) $(CFLAGS) -o $@ $<
+
+playground: tibyan playground/playground
+	@echo "افتح http://127.0.0.1:8787"
+	./playground/playground --root . --tibyan ./tibyan --port 8787
+
+.PHONY: playground
 
 install: tibyan man/tibyan.1
 	install -d $(BINDIR) $(MANDIR)

@@ -351,6 +351,12 @@ expect_ok "diacritics ignored in keywords" "٧" 'داله ف() صحيح:
 expect_ok "diacritics ignored in declarations" "٩" 'متغيّر س = ٩
 اطبع(س)'
 
+# ---- «الراجع» هي كلمة الإرجاع، والمنسّق يوحّدها ----
+expect_ok "canonical return keyword" "٧" 'دالة ف() صحيح:
+    الراجع ٧
+اعرض(ف())'
+
+
 # ---- تحويل النص إلى عدد يقبل الأرقام العربية والغربية ----
 expect_ok "arabic digits to int" "١٢٣" 'اجلب "نصوص"
 اعرض(نص_إلى_صحيح("١٢٣"))'

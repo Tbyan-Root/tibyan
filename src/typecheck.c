@@ -642,13 +642,13 @@ static void check_stmts(Checker *c, Stmt *s) {
             if (c->ret == TY_VOID) {
                 if (s->expr)
                     tibyan_error(s->file, s->line, "هذه الدالة من نوع فراغ ولا تُرجع قيمة",
-                                 "احذف القيمة بعد «أرجع» أو غيّر نوع إرجاع الدالة");
+                                 "احذف القيمة بعد «الراجع» أو غيّر نوع إرجاع الدالة");
             } else if (!s->expr && c->ret == TY_ANY) {
                 /* أرجع وحدها في دالة بلا نوع معلن: ترجع «عدم» مثل بايثون */
             } else {
                 if (!s->expr)
                     tibyan_error(s->file, s->line, "الدالة يجب أن تُرجع قيمة",
-                                 "اكتب قيمة بعد «أرجع»");
+                                 "اكتب قيمة بعد «الراجع»");
                 Type t = check_expr(c, s->expr);
                 if (!assignable_named(c->ret, c->ret_type_name, t, s->expr->type_name))
                     check_assignable(s->file, s->line, c->ret, t, "قيمة الإرجاع");
@@ -787,7 +787,7 @@ void typecheck_program(Program *prog) {
             char msg[512];
             snprintf(msg, sizeof msg,
                      "الدالة %s يجب أن تُرجع قيمة من نوع %s على كل مسار، "
-                     "لكنها قد تنتهي دون «أرجع»",
+                     "لكنها قد تنتهي دون «الراجع»",
                      f->name, type_name_ar(f->ret));
             tibyan_error(f->file, f->line, msg,
                          "أضف «أرجع قيمة» في نهاية الدالة أو في كل فرع من فروعها");

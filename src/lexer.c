@@ -150,7 +150,7 @@ const char *token_kind_ar(TokenKind k) {
     case TK_VAR: return "«متغير»";
     case TK_CONST: return "«ثابت»";
     case TK_FUNC: return "«دالة»";
-    case TK_RETURN: return "«أرجع»";
+    case TK_RETURN: return "«الراجع»";
     case TK_IF: return "«لو»";
     case TK_ELSE: return "«وإلا»";
     case TK_WHILE: return "«طالما»";
@@ -263,16 +263,13 @@ static const Keyword KEYWORDS[] = {
     {"أو", TK_OR, TY_UNKNOWN},
     {"او", TK_OR, TY_UNKNOWN},
     {"ليس", TK_NOT, TY_UNKNOWN},
-    {"مرّر", TK_PASS, TY_UNKNOWN},
     {"مرر", TK_PASS, TY_UNKNOWN},
     /* كلمات بمعنى عربي يُفهم من أول نظرة، لا ترجمة حرفية:
        عرّف جمع(أ، ب): / بينما الشرط: / كرّر: ... بينما / توقف / تابع /
        طابق القيمة: عندما ٨: / عند_حدوث_خطأ رسالة: / سجل طالب: /
        خيارات وضع: / لا_شيء / اجلب "وحدة" / اعرض قيمة / أعِد قيمة */
-    {"عرّف", TK_FUNC, TY_UNKNOWN},
     {"عرف", TK_FUNC, TY_UNKNOWN},
     {"بينما", TK_WHILE, TY_UNKNOWN},
-    {"كرّر", TK_DO, TY_UNKNOWN},
     {"كرر", TK_DO, TY_UNKNOWN},
     {"توقف", TK_BREAK, TY_UNKNOWN},
     {"اخرج", TK_BREAK, TY_UNKNOWN},
@@ -287,7 +284,8 @@ static const Keyword KEYWORDS[] = {
     {"فارغ", TK_NULL, TY_UNKNOWN},
     {"اجلب", TK_IMPORT, TY_UNKNOWN},
     {"اعرض", TK_PRINT, TY_UNKNOWN},
-    {"أعِد", TK_RETURN, TY_UNKNOWN},
+    {"أعد", TK_RETURN, TY_UNKNOWN},
+    {"الراجع", TK_RETURN, TY_UNKNOWN},
     {"اعد", TK_RETURN, TY_UNKNOWN},
     {"تخطى", TK_PASS, TY_UNKNOWN},
     {NULL, TK_EOF, TY_UNKNOWN}

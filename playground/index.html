@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>تبيان — بلاي جراوند</title>
+<style>
+  :root{
+    --bg:#0f1216; --panel:#161b22; --line:#232b36; --fg:#e6edf3;
+    --dim:#8b949e; --accent:#2ea043; --err:#f85149; --errbg:#2d1416;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+    font-family:"Segoe UI","Noto Naskh Arabic",system-ui,sans-serif;height:100vh;
+    display:flex;flex-direction:column}
+  header{display:flex;align-items:center;gap:12px;padding:10px 16px;
+    border-bottom:1px solid var(--line);background:var(--panel);flex-wrap:wrap}
+  h1{font-size:16px;margin:0;font-weight:600}
+  .spacer{flex:1}
+  button,select{font-family:inherit;font-size:14px;border-radius:8px;cursor:pointer}
+  button{background:#21262d;color:var(--fg);border:1px solid var(--line);padding:8px 14px}
+  button:hover{background:#2d333b}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+  button.primary:hover{filter:brightness(1.1)}
+  select{background:#21262d;color:var(--fg);border:1px solid var(--line);padding:8px}
+  main{flex:1;display:grid;grid-template-columns:1.15fr 1fr;min-height:0}
+  @media (max-width:900px){main{grid-template-columns:1fr;grid-template-rows:1fr 1fr}}
+  .pane{display:flex;flex-direction:column;min-height:0;border-left:1px solid var(--line)}
+  .pane:first-child{border-left:none}
+  .pane-head{padding:6px 12px;font-size:13px;color:var(--dim);
+    border-bottom:1px solid var(--line);background:var(--panel);display:flex;gap:8px;align-items:center}
+  .editwrap{flex:1;display:flex;min-height:0;overflow:hidden;background:#0d1117}
+  #gutter{width:52px;padding:12px 6px;text-align:left;color:#4d5866;font:14px/1.55 ui-monospace,monospace;
+    background:#0d1117;border-left:1px solid var(--line);overflow:hidden;user-select:none;white-space:pre}
+  #code{flex:1;border:0;outline:0;resize:none;padding:12px;background:#0d1117;color:var(--fg);
+    font:14px/1.55 ui-monospace,"Cascadia Mono",monospace;direction:rtl;text-align:right;tab-size:4}
+  #out{flex:1;overflow:auto;padding:12px;color:#c9d1d9;margin:0;font:14px/1.6 ui-monospace,monospace;
+    white-space:pre-wrap;word-break:break-word}
+  .status{padding:6px 12px;font-size:13px;border-top:1px solid var(--line);background:var(--panel)}
+  .ok{color:var(--accent)} .bad{color:var(--err)}
+  #errbox{background:var(--errbg);border-bottom:2px solid var(--err);padding:12px;
+    color:#ffb3ae;font:14px/1.7 ui-monospace,monospace;white-space:pre-wrap;display:none}
+  #errbox b{color:#ff7b72;font-weight:700}
+  .hint{color:var(--dim);font-size:12px}
+</style>
+</head>
+<body>
+<header>
+  <h1>تبيان — بلاي جراوند</h1>
+  <select id="examples"><option value="">أمثلة…</option></select>
+  <button id="run" class="primary">▶ شغّل</button>
+  <button id="check">افحص</button>
+  <button id="fmt">نسّق</button>
+  <button id="clear">مسح الناتج</button>
+  <span class="spacer"></span>
+  <span class="hint">Ctrl+Enter للتشغيل · المسافة البادئة ٤ مسافات</span>
+</header>
+<main>
+  <section class="pane">
+    <div class="pane-head"><span>main.tbn</span></div>
+    <div class="editwrap">
+      <div id="gutter">1</div>
+      <textarea id="code" spellcheck="false"></textarea>
+    </div>
+    <div class="status" id="status">جاهز</div>
+  </section>
+  <section class="pane">
+    <div class="pane-head"><span>الناتج</span></div>
+    <div id="errbox"></div>
+    <pre id="out"></pre>
+  </section>
+</main>
+<script>
+const codeEl = document.getElementById('code');
+const gutter = document.getElementById('gutter');
+const outEl  = document.getElementById('out');
+const errEl  = document.getElementById('errbox');
+const statusEl = document.getElementById('status');
+
+const START = `# اكتب كودك هنا ثم اضغط شغّل
+متغير الاسم: نص = "تبيان"
+اعرض "أهلًا بـ" + الاسم
+`;
+
+function syncGutter(){
+  const n = codeEl.value.split('\n').length;
+  let s = '';
+  for (let i = 1; i <= n; i++) s += i + '\n';
+  gutter.textContent = s;
+  gutter.scrollTop = codeEl.scrollTop;
+}
+codeEl.addEventListener('input', () => { syncGutter(); localStorage.setItem('tibyan.code', codeEl.value); });
+codeEl.addEventListener('scroll', () => { gutter.scrollTop = codeEl.scrollTop; });
+codeEl.addEventListener('keydown', e => {
+  if (e.key === 'Tab') {
+    e.preventDefault();
+    const s = codeEl.selectionStart;
+    codeEl.setRangeText('    ', s, codeEl.selectionEnd, 'end');
+    syncGutter();
+  }
+});
+
+const saved = localStorage.getItem('tibyan.code');
+codeEl.value = saved !== null ? saved : START;
+syncGutter();
+
+async function call(path, label){
+  statusEl.textContent = '… ' + label;
+  statusEl.className = 'status';
+  errEl.style.display = 'none';
+  const t0 = performance.now();
+  let res, data;
+  try {
+    res = await fetch(path, {method:'POST', body: codeEl.value});
+    data = await res.json();
+  } catch (e) {
+    statusEl.textContent = 'تعذّر الوصول إلى الخادم: ' + e.message;
+    statusEl.className = 'status bad';
+    return;
+  }
+  const ms = Math.round(performance.now() - t0);
+  const err = (data.stderr || '').trim();
+  const out = (data.stdout || '');
+  if (err) {
+    // كل سطر خطأ في سطر منفصل، بارز
+    errEl.innerHTML = '';
+    for (const line of err.split('\n')) {
+      const div = document.createElement('div');
+      if (line.startsWith('خطأ')) { const b = document.createElement('b'); b.textContent = line; div.appendChild(b); }
+      else div.textContent = line;
+      errEl.appendChild(div);
+    }
+    errEl.style.display = 'block';
+  }
+  outEl.textContent = out || (err ? '' : '(لا مخرجات)');
+  if (data.code === 0) { statusEl.textContent = '✓ ' + label + ' تم في ' + ms + ' مللي ثانية'; statusEl.className = 'status ok'; }
+  else { statusEl.textContent = '✗ ' + label + ' فشل (رمز ' + data.code + ')'; statusEl.className = 'status bad'; }
+}
+
+document.getElementById('run').onclick   = () => call('/run', 'التشغيل');
+document.getElementById('check').onclick = () => call('/check', 'الفحص');
+document.getElementById('fmt').onclick = async () => {
+  statusEl.textContent = '… التنسيق';
+  try {
+    const res = await fetch('/fmt', {method:'POST', body: codeEl.value});
+    const data = await res.json();
+    if (data.code === 0 && data.stdout) {
+      codeEl.value = data.stdout;
+      localStorage.setItem('tibyan.code', data.stdout);
+      syncGutter();
+      statusEl.textContent = '✓ نُسّق الملف'; statusEl.className = 'status ok';
+      errEl.style.display = 'none';
+    } else {
+      statusEl.textContent = '✗ تعذّر التنسيق'; statusEl.className = 'status bad';
+      if (data.stderr) { errEl.textContent = data.stderr; errEl.style.display = 'block'; }
+    }
+  } catch (e) {
+    statusEl.textContent = 'تعذّر الوصول إلى الخادم'; statusEl.className = 'status bad';
+  }
+};
+document.getElementById('clear').onclick = () => { outEl.textContent=''; errEl.style.display='none'; errEl.innerHTML=''; statusEl.textContent='جاهز'; statusEl.className='status'; };
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); call('/run','التشغيل'); }
+});
+
+fetch('/examples').then(r => r.json()).then(list => {
+  const sel = document.getElementById('examples');
+  for (const ex of list) {
+    const o = document.createElement('option');
+    o.value = ex.code; o.textContent = ex.name.replace('.tbn','');
+    sel.appendChild(o);
+  }
+  sel.onchange = () => {
+    if (!sel.value) return;
+    codeEl.value = sel.value;
+    localStorage.setItem('tibyan.code', sel.value);
+    syncGutter();
+    sel.selectedIndex = 0;
+  };
+}).catch(() => {});
+</script>
+</body>
+</html>
