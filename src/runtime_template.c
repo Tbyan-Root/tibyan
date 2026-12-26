@@ -37,6 +37,13 @@
 #else
 #define TBN_UNUSED
 #endif
+/* حالة التشغيل لكل خيط على حدة: الذاكرة والعدادات والأخطاء لا تُشارك بين الخيوط،
+   فلا يقع خيطان على نفس القيمة. تبيان C11 فما فوق. */
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define TBN_TLS _Thread_local
+#else
+#define TBN_TLS
+#endif
 #if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 12)
 /* -Winfinite-recursion ظهر في GCC 12؛ على GCC 11 التحذير غير معروف
    و#pragma به مع -Werror يكسر البناء. تكرار لا نهائي في كود المستخدم يمسكه حارس العمق وقت التشغيل،
@@ -44,14 +51,14 @@
 #pragma GCC diagnostic ignored "-Winfinite-recursion"
 #endif
 
-static jmp_buf *tbn_try_stack[64];
-static int tbn_try_call_depth[64];
-static int tbn_try_depth = 0;
+static TBN_TLS jmp_buf *tbn_try_stack[64];
+static TBN_TLS int tbn_try_call_depth[64];
+static TBN_TLS int tbn_try_depth = 0;
 /* سقف عمق النداء: التكرار اللانهائي خطأ عربي واضح لا انهيار صامت.
    الافتراضي ٢٠٤٨، ويغيّره البرنامج بـ حد_عمق_النداء(ن). */
 #define TBN_DEFAULT_CALL_DEPTH 2048
-static int64_t tbn_max_call_depth = TBN_DEFAULT_CALL_DEPTH;
-static int tbn_call_depth = 0;
+static TBN_TLS int64_t tbn_max_call_depth = TBN_DEFAULT_CALL_DEPTH;
+static TBN_TLS int tbn_call_depth = 0;
 static TBN_UNUSED void tbn_call_enter(void);
 static TBN_UNUSED void tbn_call_leave(void) {
     if (tbn_call_depth > 0) tbn_call_depth--;
@@ -60,7 +67,7 @@ static TBN_UNUSED void tbn_call_leave(void) {
    الملف والسطر (بالأرقام العربية) والدالة، لا رسالة عارية. */
 typedef struct { const char *file; int line; const char *func; } TbnLoc;
 static const TbnLoc tbn_loc_main = { "?", 1, "الرئيسية" };
-static const TbnLoc *tbn_loc = &tbn_loc_main;
+static TBN_TLS const TbnLoc *tbn_loc = &tbn_loc_main;
 /* ماكرو لا نداء وكتابة مؤشر واحد: يُضبط قبل كل جملة حتى في الحلقات */
 #define tbn_set_loc(file_, line_, func_) do { \
     static const TbnLoc tbn_loc_here = { (file_), (line_), (func_) }; \
@@ -68,7 +75,7 @@ static const TbnLoc *tbn_loc = &tbn_loc_main;
 } while (0)
 /* أرقام المخرجات: العربية المشرقية افتراضيًا (قاعدة الأرقام)،
    و«أرقام_غربية()» يبدّلها للغربية و«أرقام_عربية()» يعيدها. */
-static bool tbn_arabic_digits = true;
+static TBN_TLS bool tbn_arabic_digits = true;
 static TBN_UNUSED void tbn_digits_arabic(void) { tbn_arabic_digits = true; }
 static TBN_UNUSED void tbn_digits_western(void) { tbn_arabic_digits = false; }
 /* يحوّل الأرقام الغربية في نص إلى عربية مشرققية، والنقطة العشرية
@@ -97,7 +104,7 @@ static TBN_UNUSED void tbn_print_int(int64_t v) {
     char buf[64]; tbn_format_int(v, buf, sizeof buf); fputs(buf, stdout);
 }
 static TBN_UNUSED void tbn_print_double(double v);
-static char tbn_error_msg[2048];
+static TBN_TLS char tbn_error_msg[2048];
 /* كل خطأ تشغيل: ملف + سطر عربي الأرقام + دالة + ما حدث + الإصلاح.
    داخل حاول/التقط يصل النص نفسه إلى متغير الخطأ. */
 static TBN_UNUSED void tbn_runtime_error(const char *what, const char *fix) {
@@ -210,12 +217,12 @@ typedef struct TbnMap {
     TbnMapEntry *entries;
 } TbnMap;
 
-static int64_t tbn_live = 0;
-static TbnObj **tbn_pool = NULL;
-static size_t tbn_pool_len = 0, tbn_pool_cap = 0;
-static TbnObj *tbn_gc_head = NULL;
-static int64_t tbn_gc_allocs = 0;
-static int64_t tbn_gc_threshold = 1024;
+static TBN_TLS int64_t tbn_live = 0;
+static TBN_TLS TbnObj **tbn_pool = NULL;
+static TBN_TLS size_t tbn_pool_len = 0, tbn_pool_cap = 0;
+static TBN_TLS TbnObj *tbn_gc_head = NULL;
+static TBN_TLS int64_t tbn_gc_allocs = 0;
+static TBN_TLS int64_t tbn_gc_threshold = 1024;
 
 static TBN_UNUSED void tbn_gc_collect(void);
 static TBN_UNUSED int64_t tbn_live_objects(void) {
