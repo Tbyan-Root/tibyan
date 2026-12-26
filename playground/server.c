@@ -199,32 +199,50 @@ static void serve_file(int fd, const char *rel, const char *ctype) {
     free(data);
 }
 
+/* ترتيب القائمة: أمثلة التعلّم أولًا بأرقامها، ثم الباقي أبجديًا */
+static int cmp_example(const void *a, const void *b) {
+    const char *x = *(const char *const *)a;
+    const char *y = *(const char *const *)b;
+    int lx = strncmp(x, "تعلم", strlen("تعلم")) == 0;
+    int ly = strncmp(y, "تعلم", strlen("تعلم")) == 0;
+    if (lx != ly) return ly - lx;
+    return strcmp(x, y);
+}
+
 static void serve_examples(int fd) {
     char dirpath[512];
     snprintf(dirpath, sizeof dirpath, "%s/examples", g_root);
     DIR *d = opendir(dirpath);
-    Buf b = {0};
-    buf_puts(&b, "[");
-    int first = 1;
+    char *names[512];
+    size_t nnames = 0;
     if (d) {
         struct dirent *e;
         while ((e = readdir(d))) {
             size_t n = strlen(e->d_name);
             if (n < 5 || strcmp(e->d_name + n - 4, ".tbn") != 0) continue;
-            char path[700];
-            snprintf(path, sizeof path, "%s/%s", dirpath, e->d_name);
-            size_t clen = 0;
-            char *code = read_all(path, &clen);
-            if (!code) continue;
+            if (nnames < sizeof names / sizeof names[0]) names[nnames++] = strdup(e->d_name);
+        }
+        closedir(d);
+    }
+    qsort(names, nnames, sizeof names[0], cmp_example);
+    Buf b = {0};
+    buf_puts(&b, "[");
+    int first = 1;
+    for (size_t i = 0; i < nnames; i++) {
+        char path[700];
+        snprintf(path, sizeof path, "%s/%s", dirpath, names[i]);
+        size_t clen = 0;
+        char *code = read_all(path, &clen);
+        if (code) {
             buf_puts(&b, first ? "{\"name\":\"" : ",{\"name\":\"");
-            json_escape(&b, e->d_name);
+            json_escape(&b, names[i]);
             buf_puts(&b, "\",\"code\":\"");
             json_escape(&b, code);
             buf_puts(&b, "\"}");
             free(code);
             first = 0;
         }
-        closedir(d);
+        free(names[i]);
     }
     buf_puts(&b, "]");
     respond(fd, 200, "application/json; charset=utf-8", b.p ? b.p : "[]", b.n);
