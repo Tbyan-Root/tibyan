@@ -549,9 +549,13 @@ static Stmt *parse_block(Parser *p) {
         return head;
     }
     if (!accept(p, TK_COLON)) {
-        parse_error(p, t->file, t->line,
-            "توقعت «:» ثم كتلة بمسافة بادئة",
-            "اكتب مثال: لو س > ٠:\n    اطبع س");
+        char msg[256], fix[256], line_ar[32];
+        tibyan_arabic_number(t->line, line_ar, sizeof line_ar);
+        snprintf(msg, sizeof msg,
+            "السطر %s ينتهي بلا «:»، وهي التي تفتح الكتلة", line_ar);
+        snprintf(fix, sizeof fix,
+            "أضف «:» في آخر السطر %s، ثم ابدأ أوامر الكتلة بمسافة بادئة", line_ar);
+        parse_error(p, t->file, t->line, msg, fix);
     }
     if (accept(p, TK_NEWLINE)) {
         if (cur(p)->kind != TK_INDENT) {
