@@ -1041,9 +1041,19 @@ static TBN_UNUSED TbnString *tbn_str_replace(TbnString *s, TbnString *from, TbnS
 static TBN_UNUSED TbnList *tbn_str_split(TbnString *s, TbnString *sep) {
     TbnList *l = tbn_list_new();
     if (sep->len == 0) {
-        TbnString *one = tbn_str_new(s->data);
-        tbn_list_push_raw(l, tbn_val_str(one));
-        tbn_str_release(one);
+        /* بلا فاصل: كل حرف عنصر، بمقاطع UTF-8 كاملة */
+        const unsigned char *p = (const unsigned char *)s->data;
+        while (*p) {
+            size_t n = 1;
+            if ((*p & 0xE0) == 0xC0) n = 2;
+            else if ((*p & 0xF0) == 0xE0) n = 3;
+            else if ((*p & 0xF8) == 0xF0) n = 4;
+            for (size_t k = 1; k < n; k++) if (!p[k]) { n = k; break; }
+            TbnString *ch = tbn_str_new_len((const char *)p, n);
+            tbn_list_push_raw(l, tbn_val_str(ch));
+            tbn_str_release(ch);
+            p += n;
+        }
         return l;
     }
     const char *p = s->data;

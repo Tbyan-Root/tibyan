@@ -152,6 +152,9 @@ expect_ok "struct" "نقطة{س: ١٠, ص: ٤, اسم: أ}
 ن.س = 10
 اطبع(ن)
 اطبع(مجموع(ن))'
+expect_ok "split into characters" "٥" 'استورد "نصوص"
+استورد "مجموعات"
+اعرض طول_قائمة(تقسيم_نص("تبيان"، ""))'
 expect_ok "hamza in variable names" "٥" 'متغير سؤال: صحيح = 5
 اطبع(سوال)'
 expect_ok "tashkeel in variable names" "٧" 'متغير سَ: صحيح = 7
