@@ -1250,6 +1250,15 @@ static TBN_UNUSED bool tbn_list_contains(TbnList *l, TbnValue v) {
         if (tbn_val_equal(l->items[i], v)) return true;
     return false;
 }
+/* معامل العضوية «في»: يعمل على القائمة والنص والقاموس */
+static TBN_UNUSED bool tbn_contains(TbnValue v, TbnValue container) {
+    if (container.tag == 4 && container.l) return tbn_list_contains(container.l, v);
+    if (container.tag == 3 && container.s && v.tag == 3 && v.s)
+        return tbn_str_contains(container.s, v.s);
+    if (container.tag == 5 && container.m && v.tag == 3 && v.s)
+        return tbn_map_contains(container.m, v.s);
+    return false;
+}
 static TBN_UNUSED TbnList *tbn_list_reverse(TbnList *l) {
     TbnList *r = tbn_list_new();
     for (size_t i = l->len; i > 0; i--) tbn_list_push_raw(r, l->items[i - 1]);
