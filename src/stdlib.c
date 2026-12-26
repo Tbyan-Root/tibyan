@@ -70,6 +70,13 @@ static const Builtin BUILTINS[] = {
     B("مجموعات", "احذف_قاموس", "tbn_map_delete", TY_BOOL, TY_MAP, TY_STRING),
     /* شبكة */
     B("شبكة", "جلب_رابط", "tbn_net_get", TY_STRING, TY_STRING),
+    B("شبكة", "افتح_منفذ", "tbn_sock_listen", TY_INT, TY_INT),
+    B("شبكة", "منفذ_المقبس", "tbn_sock_port", TY_INT, TY_INT),
+    B("شبكة", "انتظر_اتصال", "tbn_sock_accept", TY_INT, TY_INT),
+    B("شبكة", "اتصل_بمنفذ", "tbn_sock_connect", TY_INT, TY_STRING, TY_INT),
+    B("شبكة", "أرسل_نص", "tbn_sock_send", TY_BOOL, TY_INT, TY_STRING),
+    B("شبكة", "استقبل_نص", "tbn_sock_recv", TY_STRING, TY_INT),
+    B("شبكة", "أغلق_مقبس", "tbn_sock_close", TY_VOID, TY_INT),
     /* بيانات */
     B("بيانات", "جيسون_قيمة", "tbn_json_get", TY_ANY, TY_STRING, TY_STRING),
     B("بيانات", "جيسون_نص", "tbn_json_escape", TY_STRING, TY_STRING),

@@ -25,6 +25,8 @@
 #include <limits.h>
 #include <sys/socket.h>
 #include <netdb.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <termios.h>
 #include <sys/wait.h>
 #endif
@@ -1542,6 +1544,179 @@ static TBN_UNUSED TbnString *tbn_base64_decode(TbnString *s) {
 }
 
 /* ---------- شبكة: HTTP GET ---------- */
+/* ---- مقابس TCP: خادم يفتح منفذًا، وعميل يتصل به، ورسائل سطرًا سطرًا ---- */
+#ifdef _WIN32
+typedef int tbn_socklen;
+#else
+typedef socklen_t tbn_socklen;
+#endif
+
+/* مخزون السطر: قد يصل أكثر من سطر في قراءة واحدة، فنحفظ الزائد للنداء التالي */
+#define TBN_SOCK_LINES 16
+typedef struct { int64_t fd; char *buf; size_t len, pos; } TbnSockLine;
+static TbnSockLine tbn_sock_lines[TBN_SOCK_LINES];
+
+static TbnSockLine *tbn_sock_slot(int64_t fd) {
+    for (int i = 0; i < TBN_SOCK_LINES; i++)
+        if (tbn_sock_lines[i].fd == fd) return &tbn_sock_lines[i];
+    for (int i = 0; i < TBN_SOCK_LINES; i++)
+        if (tbn_sock_lines[i].fd == 0) {
+            tbn_sock_lines[i].fd = fd;
+            tbn_sock_lines[i].buf = NULL;
+            tbn_sock_lines[i].len = 0;
+            tbn_sock_lines[i].pos = 0;
+            return &tbn_sock_lines[i];
+        }
+    return &tbn_sock_lines[0];
+}
+
+static TBN_UNUSED void tbn_sock_close(int64_t fd) {
+    if (fd <= 0) return;
+    for (int i = 0; i < TBN_SOCK_LINES; i++)
+        if (tbn_sock_lines[i].fd == fd) {
+            free(tbn_sock_lines[i].buf);
+            tbn_sock_lines[i].buf = NULL;
+            tbn_sock_lines[i].len = 0;
+            tbn_sock_lines[i].pos = 0;
+            tbn_sock_lines[i].fd = 0;
+        }
+#ifdef _WIN32
+    closesocket((SOCKET)fd);
+#else
+    close((int)fd);
+#endif
+}
+
+static TBN_UNUSED void tbn_sock_timeout(int fd) {
+#ifdef _WIN32
+    DWORD ms = 10000;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&ms, sizeof ms);
+#else
+    struct timeval tv;
+    tv.tv_sec = 10;
+    tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof tv);
+#endif
+}
+
+/* يفتح منفذًا ويبدأ الاستماع. صفر = منفذ حر يختاره النظام. يعيد المقبس. */
+static TBN_UNUSED int64_t tbn_sock_listen(int64_t port) {
+#ifdef _WIN32
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+        tbn_runtime_error("تعذر بدء الشبكة", "تأكد من اتصال الشبكة ثم حاول مرة أخرى");
+#endif
+    int fd = (int)socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        tbn_runtime_error("تعذر فتح المقبس", "قد تكون الشبكة مغلقة أو المنفذ محجوزًا");
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    a.sin_port = htons((unsigned short)port);
+    if (bind(fd, (struct sockaddr *)&a, sizeof a) != 0) {
+        tbn_sock_close(fd);
+        tbn_runtime_error("تعذر حجز المنفذ",
+            "اختر منفذًا آخر، أو اكتب ٠ ليختار النظام منفذًا حرًا");
+    }
+    if (listen(fd, 8) != 0) {
+        tbn_sock_close(fd);
+        tbn_runtime_error("تعذر بدء الاستماع", "حاول مرة أخرى بمنفذ مختلف");
+    }
+    return (int64_t)fd;
+}
+
+/* رقم المنفذ الحقيقي لمقبس مفتوح، مفيد حين تطلب ٠ */
+static TBN_UNUSED int64_t tbn_sock_port(int64_t fd) {
+    struct sockaddr_in a;
+    tbn_socklen n = sizeof a;
+    if (getsockname((int)fd, (struct sockaddr *)&a, &n) != 0) return 0;
+    return (int64_t)ntohs(a.sin_port);
+}
+
+/* ينتظر اتصالًا واحدًا ويعيد مقبسه */
+static TBN_UNUSED int64_t tbn_sock_accept(int64_t fd) {
+    struct sockaddr_in a;
+    tbn_socklen n = sizeof a;
+    int c = (int)accept((int)fd, (struct sockaddr *)&a, &n);
+    if (c < 0)
+        tbn_runtime_error("تعذر استقبال اتصال", "تأكد أن المنفذ مفتوح وأن العميل اتصل به");
+    tbn_sock_timeout(c);
+    return (int64_t)c;
+}
+
+/* يتصل بخادم ويعيد مقبس الاتصال */
+static TBN_UNUSED int64_t tbn_sock_connect(TbnString *host, int64_t port) {
+#ifdef _WIN32
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+        tbn_runtime_error("تعذر بدء الشبكة", "تأكد من اتصال الشبكة ثم حاول مرة أخرى");
+#endif
+    char pbuf[16];
+    snprintf(pbuf, sizeof pbuf, "%d", (int)port);
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_family = AF_UNSPEC;
+    if (getaddrinfo(host->data, pbuf, &hints, &res) != 0)
+        tbn_runtime_error("تعذر حل اسم المضيف", "تأكد من اسم المضيف ومن اتصال الشبكة");
+    int fd = (int)socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (fd < 0 || connect(fd, res->ai_addr, res->ai_addrlen) != 0) {
+        freeaddrinfo(res);
+        tbn_runtime_error("تعذر الاتصال بالخادم", "تأكد أن الخادم يعمل وأن رقم المنفذ صحيح");
+    }
+    freeaddrinfo(res);
+    tbn_sock_timeout(fd);
+    return (int64_t)fd;
+}
+
+/* يرسل نصًا كسطر واحد منتهٍ بسطر جديد */
+static TBN_UNUSED bool tbn_sock_send(int64_t fd, TbnString *s) {
+    const char *p = s->data;
+    size_t n = s->len;
+    while (n > 0) {
+        int w = (int)send((int)fd, p, n, 0);
+        if (w <= 0) return false;
+        p += w;
+        n -= (size_t)w;
+    }
+    char nl = '\n';
+    return send((int)fd, &nl, 1, 0) == 1;
+}
+
+/* يستقبل سطرًا واحدًا. يعيد نصًا فارغًا حين يُغلق الطرف الآخر أو ينتهي الوقت */
+static TBN_UNUSED TbnString *tbn_sock_recv(int64_t fd) {
+    TbnSockLine *s = tbn_sock_slot(fd);
+    for (;;) {
+        if (s->pos < s->len) {
+            char *nl = (char *)memchr(s->buf + s->pos, '\n', s->len - s->pos);
+            if (nl) {
+                size_t n = (size_t)(nl - (s->buf + s->pos));
+                size_t m = n;
+                while (m > 0 && s->buf[s->pos + m - 1] == '\r') m--;
+                TbnString *out = tbn_str_new_len(s->buf + s->pos, m);
+                s->pos += n + 1;
+                return out;
+            }
+        }
+        if (s->pos > 0 && s->pos == s->len) { s->pos = 0; s->len = 0; }
+        size_t cap = s->len + 4096;
+        if (s->buf) s->buf = (char *)tbn_xrealloc(s->buf, cap + 1);
+        else s->buf = (char *)tbn_xmalloc(cap + 1);
+        int r = (int)recv((int)fd, s->buf + s->len, 4096, 0);
+        if (r <= 0) {
+            size_t m = s->len - s->pos;
+            TbnString *out = tbn_str_new_len(s->buf + s->pos, m);
+            s->pos = 0;
+            s->len = 0;
+            return out;
+        }
+        s->len += (size_t)r;
+    }
+}
+
 static TBN_UNUSED TbnString *tbn_net_get(TbnString *url) {
     const char *u = url->data;
     if (strncmp(u, "http://", 7) != 0)
