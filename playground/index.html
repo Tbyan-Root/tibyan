@@ -284,6 +284,7 @@ function acceptGhost(){
 codeEl.addEventListener('scroll', () => {
   hlEl.scrollTop = codeEl.scrollTop; hlEl.scrollLeft = codeEl.scrollLeft;
   gutter.scrollTop = codeEl.scrollTop;
+  guidesEl.style.transform = 'translateY(' + (-codeEl.scrollTop) + 'px)';
 });
 codeEl.addEventListener('input', () => { ghostOff = false; highlight(); syncGutter(); drawGuides(); save(); });
 
