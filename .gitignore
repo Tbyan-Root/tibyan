@@ -1,0 +1,13 @@
+# نواتج البناء — المستودع هو المصدر نفسه، لا zip ولا ثنائيات ولا حزم
+/tibyan
+/tibyan.exe
+/editor-test
+/tibyan-asan
+/dist/
+*.o
+*.a
+*.zip
+*.tar.gz
+*.tibyan-tmp.c
+tibyan-run-tmp*
+tibyan-bench-tmp*
