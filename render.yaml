@@ -1,0 +1,11 @@
+# نشر بلاي جراوند تبيان: كل دفع إلى main يُحدّث اللينك تلقائيًا.
+services:
+  - type: web
+    name: tibyan-playground
+    runtime: docker
+    plan: free
+    autoDeploy: true
+    healthCheckPath: /
+    envVars:
+      - key: TIBYAN_KEY
+        sync: false

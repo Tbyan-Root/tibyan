@@ -21,6 +21,8 @@
 
 static const char *g_root = ".";
 static const char *g_tibyan = "./tibyan";
+static const char *g_key = NULL;   /* مفتاح اختياري: حين يُضبط، لا يعمل إلا به */
+static int g_public = 0;           /* الاستماع على كل العناوين، للاستضافة */
 
 /* ---------- مخزن نصّي متنامٍ ---------- */
 
@@ -182,6 +184,16 @@ static void serve_examples(int fd) {
     free(b.p);
 }
 
+/* المفتاح يأتي في الاستعلام: /run?k=... */
+static int key_ok(const char *path) {
+    if (!g_key) return 1;
+    const char *q = strstr(path, "?k=");
+    if (!q) return 0;
+    q += 3;
+    size_t n = strlen(g_key);
+    return strncmp(q, g_key, n) == 0 && (q[n] == 0 || q[n] == '&');
+}
+
 static const char *find_header(const char *buf, const char *name, size_t *val) {
     size_t nl = strlen(name);
     for (const char *p = buf; *p; p++) {
@@ -202,6 +214,13 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--root") && i + 1 < argc) g_root = argv[++i];
         else if (!strcmp(argv[i], "--tibyan") && i + 1 < argc) g_tibyan = argv[++i];
+        else if (!strcmp(argv[i], "--key") && i + 1 < argc) g_key = argv[++i];
+        else if (!strcmp(argv[i], "--key-env") && i + 1 < argc) g_key = getenv(argv[++i]);
+        else if (!strcmp(argv[i], "--public")) g_public = 1;
+        else if (!strcmp(argv[i], "--port-env") && i + 1 < argc) {
+            const char *v = getenv(argv[++i]);
+            if (v) port = atoi(v);
+        }
     }
     signal(SIGPIPE, SIG_IGN);
 
@@ -213,7 +232,13 @@ int main(int argc, char **argv) {
     memset(&addr, 0, sizeof addr);
     addr.sin_family = AF_INET;
     addr.sin_port = htons((uint16_t)port);
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK); /* محلي فقط */
+    /* محلي افتراضيًا. الاستضافة تحتاج --public، ولا تُقبل بلا مفتاح:
+       الصفحة تنفّذ ما يُلصق فيها، فلا تُترك مفتوحة للعالم. */
+    if (g_public && !g_key) {
+        fprintf(stderr, "رفض: --public يحتاج مفتاحًا (--key أو --key-env)\n");
+        return 1;
+    }
+    addr.sin_addr.s_addr = g_public ? htonl(INADDR_ANY) : htonl(INADDR_LOOPBACK);
     if (bind(srv, (struct sockaddr *)&addr, sizeof addr) < 0) { perror("bind"); return 1; }
     if (listen(srv, 16) < 0) { perror("listen"); return 1; }
 
@@ -246,10 +271,19 @@ int main(int argc, char **argv) {
         }
         if (got == 0) { close(fd); continue; }
 
-        char method[8] = {0}, path[256] = {0};
-        sscanf(buf, "%7s %255s", method, path);
+        char method[8] = {0}, target[512] = {0}, path[512] = {0};
+        sscanf(buf, "%7s %511s", method, target);
+        snprintf(path, sizeof path, "%s", target);
         char *body = strstr(buf, "\r\n\r\n");
         body = body ? body + 4 : buf + got;
+
+        if (!key_ok(target)) {
+            respond_text(fd, 403, "مفتاح غير صحيح");
+            close(fd);
+            continue;
+        }
+        char *qmark = strchr(path, '?');
+        if (qmark) *qmark = 0;   /* المسار وحده للتوجيه */
 
         if (!strcmp(method, "GET") && !strcmp(path, "/")) {
             serve_file(fd, "playground/index.html", "text/html; charset=utf-8");

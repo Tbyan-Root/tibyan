@@ -71,6 +71,8 @@
   </section>
 </main>
 <script>
+const KEY = new URLSearchParams(location.search).get('k') || '';
+const withKey = p => KEY ? p + '?k=' + encodeURIComponent(KEY) : p;
 const codeEl = document.getElementById('code');
 const gutter = document.getElementById('gutter');
 const outEl  = document.getElementById('out');
@@ -111,7 +113,7 @@ async function call(path, label){
   const t0 = performance.now();
   let res, data;
   try {
-    res = await fetch(path, {method:'POST', body: codeEl.value});
+    res = await fetch(withKey(path), {method:'POST', body: codeEl.value});
     data = await res.json();
   } catch (e) {
     statusEl.textContent = 'تعذّر الوصول إلى الخادم: ' + e.message;
@@ -142,7 +144,7 @@ document.getElementById('check').onclick = () => call('/check', 'الفحص');
 document.getElementById('fmt').onclick = async () => {
   statusEl.textContent = '… التنسيق';
   try {
-    const res = await fetch('/fmt', {method:'POST', body: codeEl.value});
+    const res = await fetch(withKey('/fmt'), {method:'POST', body: codeEl.value});
     const data = await res.json();
     if (data.code === 0 && data.stdout) {
       codeEl.value = data.stdout;
@@ -163,7 +165,7 @@ document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); call('/run','التشغيل'); }
 });
 
-fetch('/examples').then(r => r.json()).then(list => {
+fetch(withKey('/examples')).then(r => r.json()).then(list => {
   const sel = document.getElementById('examples');
   for (const ex of list) {
     const o = document.createElement('option');
