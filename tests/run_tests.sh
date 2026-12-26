@@ -351,6 +351,14 @@ expect_ok "diacritics ignored in keywords" "٧" 'داله ف() صحيح:
 expect_ok "diacritics ignored in declarations" "٩" 'متغيّر س = ٩
 اطبع(س)'
 
+# ---- تحويل النص إلى عدد يقبل الأرقام العربية والغربية ----
+expect_ok "arabic digits to int" "١٢٣" 'اجلب "نصوص"
+اعرض(نص_إلى_صحيح("١٢٣"))'
+expect_ok "western digits to int" "١٢٣" 'اجلب "نصوص"
+اعرض(نص_إلى_صحيح("123"))'
+expect_ok "arabic decimal separator" "١٢٣٫٥" 'اجلب "نصوص"
+اعرض(نص_إلى_رقم("١٢٣٫٥"))'
+
 # ---- البلوك ١: المحلل يبلّغ حتى ثلاثة أخطاء ----
 printf 'متغير أ: صحيح =\nمتغير ب: صحيح =\nمتغير ج: صحيح =\n' > "$TMP/three.tbn"
 if "$TIBYAN" check "$TMP/three.tbn" 2>"$TMP/err"; then

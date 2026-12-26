@@ -1067,16 +1067,37 @@ static TBN_UNUSED TbnString *tbn_int_to_str(int64_t v) {
     snprintf(buf, sizeof buf, "%" PRId64, v);
     return tbn_str_new(buf);
 }
+/* توحيد الأرقام قبل التحويل: يقبل الأرقام العربية الهندية (٠-٩) والفارسية
+   (۰-۹) والفاصلة العشرية العربية ٫ ، لأن مصدر تبيان عربي افتراضيًا. */
+static size_t tbn_num_normalize(const char *in, char *out, size_t cap) {
+    size_t o = 0;
+    const unsigned char *p = (const unsigned char *)in;
+    while (*p && o + 1 < cap) {
+        if (p[0] == 0xD9 && p[1] >= 0xA0 && p[1] <= 0xA9) {
+            out[o++] = (char)('0' + (p[1] - 0xA0)); p += 2; continue;
+        }
+        if (p[0] == 0xDB && p[1] >= 0xB0 && p[1] <= 0xB9) {
+            out[o++] = (char)('0' + (p[1] - 0xB0)); p += 2; continue;
+        }
+        if (p[0] == 0xD9 && p[1] == 0xAB) { out[o++] = '.'; p += 2; continue; }
+        if (p[0] == 0xD9 && p[1] == 0xAC) { out[o++] = ','; p += 2; continue; }
+        out[o++] = (char)*p++;
+    }
+    out[o] = 0;
+    return o;
+}
 static TBN_UNUSED double tbn_str_to_num(TbnString *s) {
-    char *end = NULL;
-    double v = strtod(s->data, &end);
-    if (end == s->data) tbn_runtime_error("النص ليس عددًا", "تأكد أن النص يحتوي عددًا عشريًا بالأرقام الغربية قبل التحويل");
+    char buf[64], *end = NULL;
+    tbn_num_normalize(s->data, buf, sizeof buf);
+    double v = strtod(buf, &end);
+    if (end == buf) tbn_runtime_error("النص ليس عددًا", "تأكد أن النص يحتوي عددًا عشريًا، بالأرقام العربية أو الغربية");
     return tbn_check_d(v);
 }
 static TBN_UNUSED int64_t tbn_str_to_int(TbnString *s) {
-    char *end = NULL;
-    long long v = strtoll(s->data, &end, 10);
-    if (end == s->data) tbn_runtime_error("النص ليس عددًا صحيحًا", "تأكد أن النص يحتوي عددًا صحيحًا بالأرقام الغربية قبل التحويل");
+    char buf[64], *end = NULL;
+    tbn_num_normalize(s->data, buf, sizeof buf);
+    long long v = strtoll(buf, &end, 10);
+    if (end == buf) tbn_runtime_error("النص ليس عددًا صحيحًا", "تأكد أن النص يحتوي عددًا صحيحًا، بالأرقام العربية أو الغربية");
     return (int64_t)v;
 }
 static TBN_UNUSED TbnString *tbn_str_case(TbnString *s, bool upper) {
