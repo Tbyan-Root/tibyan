@@ -181,6 +181,7 @@ const char *token_kind_ar(TokenKind k) {
     case TK_STRUCT: return "«بنية»";
     case TK_ENUM: return "«تعداد»";
     case TK_STEP: return "«خطوة»";
+    case TK_IF_EXPR: return "«إذا»";
     default: return "رمز";
     }
 }
