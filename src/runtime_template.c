@@ -26,6 +26,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
+#include <poll.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -558,6 +559,27 @@ static TBN_UNUSED TbnList *tbn_map_keys(TbnMap *m) {
         tbn_list_push_raw(l, tbn_val_str(m->entries[i].key));
     return l;
 }
+/* حذف أول عنصر يساوي القيمة المعطاة */
+static TBN_UNUSED bool tbn_list_remove(TbnList *l, TbnValue v) {
+    if (!l) tbn_null_error();
+    for (size_t i = 0; i < l->len; i++) {
+        TbnValue cur = l->items[i];
+        bool same = false;
+        if (cur.tag != v.tag) same = false;
+        else if (cur.tag == 0) same = cur.i == v.i;
+        else if (cur.tag == 1) same = cur.d == v.d;
+        else if (cur.tag == 2) same = cur.b == v.b;
+        else if (cur.tag == 3) same = cur.s && v.s && strcmp(cur.s->data, v.s->data) == 0;
+        else same = cur.l == v.l && cur.m == v.m;
+        if (!same) continue;
+        tbn_value_release(cur);
+        memmove(&l->items[i], &l->items[i + 1], (l->len - i - 1) * sizeof(TbnValue));
+        l->len--;
+        return true;
+    }
+    return false;
+}
+
 static TBN_UNUSED void tbn_list_push_raw(TbnList *l, TbnValue v) {
     if (l->len == l->cap) {
         l->cap = l->cap ? l->cap * 2 : 8;
@@ -1895,6 +1917,46 @@ static TbnSockLine *tbn_sock_slot(int64_t fd) {
             return &tbn_sock_lines[i];
         }
     return &tbn_sock_lines[0];
+}
+
+/* انتظار جاهزية مجموعة مقابس بلا حجب: يعيد المقابس التي عندها قراءة،
+   وهذا أساس خدمة عدة عملاء في خيط واحد بدل خيط لكل عميل. */
+static TBN_UNUSED TbnList *tbn_sock_poll(TbnList *fds, int64_t timeout_ms) {
+    TbnList *ready = tbn_list_new();
+    if (!fds || fds->len == 0) return ready;
+    int n = (int)fds->len;
+    if (n > 256) n = 256;
+#ifdef _WIN32
+    fd_set rs;
+    FD_ZERO(&rs);
+    SOCKET maxfd = 0;
+    for (int i = 0; i < n; i++) {
+        SOCKET sk = (SOCKET)fds->items[i].i;
+        FD_SET(sk, &rs);
+        if (sk > maxfd) maxfd = sk;
+    }
+    struct timeval tv;
+    tv.tv_sec = (long)(timeout_ms / 1000);
+    tv.tv_usec = (long)((timeout_ms % 1000) * 1000);
+    if (select((int)maxfd + 1, &rs, NULL, NULL, &tv) > 0)
+        for (int i = 0; i < n; i++) {
+            SOCKET sk = (SOCKET)fds->items[i].i;
+            if (FD_ISSET(sk, &rs)) tbn_list_push_raw(ready, tbn_val_int(fds->items[i].i));
+        }
+#else
+    struct pollfd pf[256];
+    for (int i = 0; i < n; i++) {
+        pf[i].fd = (int)fds->items[i].i;
+        pf[i].events = POLLIN;
+        pf[i].revents = 0;
+    }
+    int rc = poll(pf, (nfds_t)n, (int)(timeout_ms < 0 ? -1 : timeout_ms));
+    if (rc > 0)
+        for (int i = 0; i < n; i++)
+            if (pf[i].revents & (POLLIN | POLLHUP | POLLERR))
+                tbn_list_push_raw(ready, tbn_val_int(pf[i].fd));
+#endif
+    return ready;
 }
 
 static TBN_UNUSED void tbn_sock_close(int64_t fd) {

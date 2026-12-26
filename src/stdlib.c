@@ -64,6 +64,7 @@ static const Builtin BUILTINS[] = {
     B("مجموعات", "طول_قائمة", "tbn_list_len", TY_INT, TY_LIST),
     B("مجموعات", "أضف", "tbn_list_push", TY_VOID, TY_LIST, TY_ANY),
     B("مجموعات", "احذف_أخير", "tbn_list_pop", TY_ANY, TY_LIST),
+    B("مجموعات", "احذف_من_قائمة", "tbn_list_remove", TY_BOOL, TY_LIST, TY_ANY),
     B("مجموعات", "يحتوي_قائمة", "tbn_list_contains", TY_BOOL, TY_LIST, TY_ANY),
     B("مجموعات", "عكس_قائمة", "tbn_list_reverse", TY_LIST, TY_LIST),
     B("مجموعات", "فرز_قائمة", "tbn_list_sort", TY_LIST, TY_LIST),
@@ -86,6 +87,7 @@ static const Builtin BUILTINS[] = {
     B("شبكة", "استقبل_نص", "tbn_sock_recv", TY_STRING, TY_INT),
     B("شبكة", "استقبل_بايتات", "tbn_sock_recv_n", TY_STRING, TY_INT, TY_INT),
     B("شبكة", "أغلق_مقبس", "tbn_sock_close", TY_VOID, TY_INT),
+    B("شبكة", "انتظر_جاهز", "tbn_sock_poll", TY_LIST, TY_LIST, TY_INT),
     /* بيانات */
     B("بيانات", "جيسون_قيمة", "tbn_json_get", TY_ANY, TY_STRING, TY_STRING),
     B("بيانات", "جيسون_تحليل", "tbn_json_parse", TY_ANY, TY_STRING),
