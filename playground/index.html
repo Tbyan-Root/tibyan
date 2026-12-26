@@ -45,13 +45,8 @@
   .k{color:var(--kw)} .b{color:var(--bi)} .l{color:var(--lib)} .t{color:var(--ty)}
   .s{color:var(--str)} .n{color:var(--num)} .c{color:var(--cm);font-style:italic}
   .o{color:var(--op)}
-  #suggest{position:absolute;z-index:9;background:#1c2430;border:1px solid #30465f;
-    border-radius:8px;padding:4px;min-width:200px;max-height:230px;overflow:auto;
-    box-shadow:0 8px 24px #0008;font:13px/1.5 ui-monospace,monospace}
-  #suggest div{padding:4px 8px;border-radius:5px;cursor:pointer;display:flex;
-    justify-content:space-between;gap:12px}
-  #suggest div.sel{background:#26456b}
-  #suggest small{color:var(--dim)}
+  .ghost{color:#5b6675}          /* الاقتراح باهت، في مكانه من السطر */
+  .ghost i{color:#3a4553;font-style:normal}
   #out{flex:1;overflow:auto;padding:12px;margin:0;font:14px/1.6 ui-monospace,monospace;
     white-space:pre-wrap;word-break:break-word;color:#c9d1d9}
   .status{padding:5px 12px;font-size:13px;border-top:1px solid var(--line);background:var(--panel)}
@@ -82,7 +77,6 @@
         <pre id="hl"></pre>
         <textarea id="code" spellcheck="false" autocomplete="off"></textarea>
       </div>
-      <div id="suggest" hidden></div>
     </div>
     <div class="status" id="status">جاهز</div>
   </section>
@@ -102,7 +96,6 @@ const gutter = document.getElementById('gutter');
 const outEl  = document.getElementById('out');
 const errEl  = document.getElementById('errbox');
 const statusEl = document.getElementById('status');
-const sugEl  = document.getElementById('suggest');
 
 const START = `# اكتب كودك هنا ثم اضغط شغّل
 متغير الاسم: نص = "تبيان"
@@ -146,8 +139,7 @@ const RE = new RegExp(
 
 function esc(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 
-function highlight(){
-  const src = codeEl.value;
+function paint(src){
   let html = '', last = 0;
   RE.lastIndex = 0;
   let m;
@@ -164,6 +156,21 @@ function highlight(){
     last = m.index + all.length;
   }
   html += esc(src.slice(last));
+  return html;
+}
+
+function highlight(){
+  computeGhost(false);
+  const src = codeEl.value;
+  let html;
+  if (ghost && ghost.text) {
+    const pos = ghost.start + (ghost.end - ghost.start);
+    html = paint(src.slice(0, pos)) +
+           '<span class="ghost">' + esc(ghost.text) + '</span>' +
+           paint(src.slice(pos));
+  } else {
+    html = paint(src);
+  }
   hlEl.innerHTML = html + '\n';
   hlEl.scrollTop = codeEl.scrollTop;
   hlEl.scrollLeft = codeEl.scrollLeft;
@@ -177,8 +184,8 @@ function syncGutter(){
   gutter.scrollTop = codeEl.scrollTop;
 }
 
-/* ---------- الإكمال ---------- */
-let sugItems = [], sugIdx = 0, sugStart = 0, sugEnd = 0;
+/* ---------- الإكمال: نص باهت في آخر السطر، لا نافذة تغطي الكود ---------- */
+let ghost = null;   /* {text, start, end} */
 
 function currentWord(){
   const pos = codeEl.selectionStart;
@@ -188,36 +195,23 @@ function currentWord(){
   return {word: v.slice(i, pos), start: i, end: pos};
 }
 
-function showSuggest(force){
+function computeGhost(force){
+  const sel = codeEl.selectionStart;
+  if (sel !== codeEl.selectionEnd) { ghost = null; return; }
   const {word, start, end} = currentWord();
-  if (!word && !force) { hideSuggest(); return; }
-  const q = word;
-  const hits = ALL.filter(o => o.w.startsWith(q) && o.w !== q).slice(0, 9);
-  if (!hits.length) { hideSuggest(); return; }
-  sugItems = hits; sugIdx = 0; sugStart = start; sugEnd = end;
-  sugEl.innerHTML = hits.map((o, i) =>
-    '<div class="' + (i === 0 ? 'sel' : '') + '" data-i="' + i + '">' +
-    '<span>' + o.w + '</span><small>' + o.kind + '</small></div>').join('');
-  sugEl.hidden = false;
-  const r = codeEl.getBoundingClientRect();
-  const wrap = codeEl.parentElement.getBoundingClientRect();
-  sugEl.style.right = '12px';
-  sugEl.style.top = Math.min(r.height - 60, 120) + 'px';
-  [...sugEl.children].forEach(el => el.onmousedown = e => {
-    e.preventDefault(); applySuggest(+el.dataset.i);
-  });
+  if (!word && !force) { ghost = null; return; }
+  const hit = ALL.find(o => o.w.startsWith(word) && o.w !== word);
+  ghost = hit ? {text: hit.w.slice(word.length), start, end, full: hit.w} : null;
 }
 
-function hideSuggest(){ sugEl.hidden = true; sugItems = []; }
-
-function applySuggest(i){
-  const o = sugItems[i];
-  if (!o) return;
+function acceptGhost(){
+  if (!ghost) return false;
   const v = codeEl.value;
-  codeEl.value = v.slice(0, sugStart) + o.w + v.slice(sugEnd);
-  const p = sugStart + o.w.length;
+  codeEl.value = v.slice(0, ghost.start) + ghost.full + v.slice(ghost.end);
+  const p = ghost.start + ghost.full.length;
   codeEl.setSelectionRange(p, p);
-  hideSuggest(); highlight(); syncGutter(); save();
+  ghost = null; highlight(); syncGutter(); save();
+  return true;
 }
 
 /* ---------- أحداث المحرر ---------- */
@@ -225,28 +219,19 @@ codeEl.addEventListener('scroll', () => {
   hlEl.scrollTop = codeEl.scrollTop; hlEl.scrollLeft = codeEl.scrollLeft;
   gutter.scrollTop = codeEl.scrollTop;
 });
-codeEl.addEventListener('input', () => { highlight(); syncGutter(); save(); showSuggest(false); });
-codeEl.addEventListener('click', () => { hideSuggest(); });
-codeEl.addEventListener('blur', () => setTimeout(hideSuggest, 120));
+codeEl.addEventListener('input', () => { highlight(); syncGutter(); save(); });
 
 codeEl.addEventListener('keydown', e => {
-  if (!sugEl.hidden && sugItems.length) {
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      sugIdx = (sugIdx + (e.key === 'ArrowDown' ? 1 : sugItems.length - 1)) % sugItems.length;
-      [...sugEl.children].forEach((el, i) => el.classList.toggle('sel', i === sugIdx));
-      sugEl.children[sugIdx].scrollIntoView({block:'nearest'});
-      return;
-    }
-    if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); applySuggest(sugIdx); return; }
-    if (e.key === 'Escape') { e.preventDefault(); hideSuggest(); return; }
-  }
-  if (e.ctrlKey && e.key === ' ') { e.preventDefault(); showSuggest(true); return; }
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); run('التشغيل'); return; }
+  if (e.ctrlKey && e.key === ' ') { e.preventDefault(); computeGhost(true); highlight(); return; }
+  if ((e.key === 'Tab' || e.key === 'Enter') && ghost) {
+    e.preventDefault(); acceptGhost(); return;
+  }
+  if (e.key === 'Escape') { ghost = null; highlight(); return; }
   if (e.key === 'Tab') {
     e.preventDefault();
-    const s = codeEl.selectionStart;
-    codeEl.setRangeText('    ', s, codeEl.selectionEnd, 'end');
+    const s2 = codeEl.selectionStart;
+    codeEl.setRangeText('    ', s2, codeEl.selectionEnd, 'end');
     highlight(); syncGutter(); save();
   }
 });
