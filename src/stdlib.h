@@ -8,7 +8,7 @@ typedef struct {
     const char *name;   /* Arabic name in Tibyan */
     const char *csym;   /* C symbol in generated runtime */
     Type ret;
-    Type params[4];
+    Type params[6];
     int nparams;
 } Builtin;
 

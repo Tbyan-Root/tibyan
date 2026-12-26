@@ -160,9 +160,9 @@ static const Builtin BUILTINS[] = {
     /* رسوميات — لوحة نقطية تُحفظ PPM */
     B("رسوميات", "رسم_جديد", "tbn_gfx_new", TY_VOID, TY_INT, TY_INT),
     B("رسوميات", "رسم_نقطة", "tbn_gfx_pixel", TY_VOID, TY_INT, TY_INT, TY_INT),
-    B("رسوميات", "رسم_خط", "tbn_gfx_line", TY_VOID, TY_INT, TY_INT, TY_INT, TY_INT),
-    B("رسوميات", "رسم_دائرة", "tbn_gfx_circle", TY_VOID, TY_INT, TY_INT, TY_INT),
-    B("رسوميات", "رسم_مستطيل", "tbn_gfx_rect", TY_VOID, TY_INT, TY_INT, TY_INT, TY_INT),
+    B("رسوميات", "رسم_خط", "tbn_gfx_line", TY_VOID, TY_INT, TY_INT, TY_INT, TY_INT, TY_INT),
+    B("رسوميات", "رسم_دائرة", "tbn_gfx_circle", TY_VOID, TY_INT, TY_INT, TY_INT, TY_INT),
+    B("رسوميات", "رسم_مستطيل", "tbn_gfx_rect", TY_VOID, TY_INT, TY_INT, TY_INT, TY_INT, TY_INT),
     B("رسوميات", "حفظ_رسم", "tbn_gfx_save", TY_BOOL, TY_STRING),
     /* واجهات — واجهة طرفية تفاعلية */
     B("واجهات", "نافذة", "tbn_gui_window", TY_STRING, TY_STRING, TY_STRING),

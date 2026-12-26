@@ -193,6 +193,15 @@ expect_ok "http server answers a request" "HTTP/1.1 200 OK" 'استورد "خا�
 أغلق(اتصال)
 أغلق_مقبس(عميل)
 أغلق_مقبس(خ)'
+expect_ok "graphics writes a real png" "صح
+صح" 'استورد "رسوميات"
+استورد "ملفات"
+استورد "نصوص"
+حذف_ملف("/tmp/tbn-gfx.png")
+رسم_جديد(٨، ٨)
+رسم_مستطيل(٠، ٠، ٤، ٤، 0xFF0000)
+اطبع(حفظ_رسم("/tmp/tbn-gfx.png"))
+اطبع(طول_بايتات(قراءة_ملف("/tmp/tbn-gfx.png")) > ٥٠)'
 expect_ok "list remove by value" "صح
 ٢" 'استورد "مجموعات"
 متغير ق: قائمة = ["أ"، "ب"، "ج"]

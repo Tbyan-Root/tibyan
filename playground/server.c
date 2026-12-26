@@ -16,6 +16,9 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <stdbool.h>
+
+static char *b64_encode(const unsigned char *d, size_t n);
 
 #define MAX_BODY (512 * 1024)
 #define PORT_DEFAULT 8787
@@ -158,12 +161,29 @@ static int run_tibyan(const char *code, const char *mode, char **out_o, char **o
             struct dirent *de;
             while ((de = readdir(gd))) {
                 size_t ln = strlen(de->d_name);
-                if (ln < 6 || strcmp(de->d_name + ln - 5, ".html") != 0) continue;
+                bool is_html = ln >= 6 && strcmp(de->d_name + ln - 5, ".html") == 0;
+                bool is_png = ln >= 5 && strcmp(de->d_name + ln - 4, ".png") == 0;
+                if (!is_html && !is_png) continue;
                 char gp[900];
                 snprintf(gp, sizeof gp, "%s/%s", dir, de->d_name);
                 size_t glen = 0;
                 char *gc = read_all(gp, &glen);
                 if (!gc) continue;
+                if (is_png) {
+                    if (glen > 4000000) { free(gc); unlink(gp); continue; }
+                    char *b64 = b64_encode((const unsigned char *)gc, glen);
+                    free(gc);
+                    if (!b64) { unlink(gp); continue; }
+                    buf_puts(&fj, firstf ? "{\"name\":\"" : ",{\"name\":\"");
+                    json_escape(&fj, de->d_name);
+                    buf_puts(&fj, "\",\"html\":\"<html dir='rtl'><body style='margin:0;background:#fff;display:flex;align-items:center;justify-content:center'><img style='max-width:100%;image-rendering:pixelated' src='data:image/png;base64,");
+                    buf_puts(&fj, b64);
+                    buf_puts(&fj, "'></body></html>\"}");
+                    free(b64);
+                    firstf = 0;
+                    unlink(gp);
+                    continue;
+                }
                 if (glen > 400000) { free(gc); unlink(gp); continue; }
                 buf_puts(&fj, firstf ? "{\"name\":\"" : ",{\"name\":\"");
                 json_escape(&fj, de->d_name);
@@ -222,6 +242,26 @@ static void respond(int fd, int code, const char *ctype, const char *body, size_
 }
 static void respond_text(int fd, int code, const char *msg) {
     respond(fd, code, "text/plain; charset=utf-8", msg, strlen(msg));
+}
+
+/* ترميز base64: نعرض صور PNG التي يرسمها البرنامج داخل المعاينة */
+static char *b64_encode(const unsigned char *d, size_t n) {
+    static const char *T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t olen = ((n + 2) / 3) * 4;
+    char *out = (char *)malloc(olen + 1);
+    if (!out) return NULL;
+    size_t o = 0;
+    for (size_t i = 0; i < n; i += 3) {
+        unsigned v = d[i] << 16;
+        if (i + 1 < n) v |= d[i + 1] << 8;
+        if (i + 2 < n) v |= d[i + 2];
+        out[o++] = T[(v >> 18) & 63];
+        out[o++] = T[(v >> 12) & 63];
+        out[o++] = (i + 1 < n) ? T[(v >> 6) & 63] : '=';
+        out[o++] = (i + 2 < n) ? T[v & 63] : '=';
+    }
+    out[o] = 0;
+    return out;
 }
 
 static void serve_file(int fd, const char *rel, const char *ctype) {

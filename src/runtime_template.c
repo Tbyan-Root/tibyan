@@ -2249,7 +2249,8 @@ static TBN_UNUSED void tbn_gfx_pixel(int64_t x, int64_t y, int64_t color) {
     tbn_gfx_color = (int)color;
     tbn_gfx_set((int)x, (int)y);
 }
-static TBN_UNUSED void tbn_gfx_line(int64_t x0, int64_t y0, int64_t x1, int64_t y1) {
+static TBN_UNUSED void tbn_gfx_line(int64_t x0, int64_t y0, int64_t x1, int64_t y1, int64_t color) {
+    tbn_gfx_color = (int)color;
     int dx = (int)labs((long)(x1 - x0)), sx = x0 < x1 ? 1 : -1;
     int dy = -(int)labs((long)(y1 - y0)), sy = y0 < y1 ? 1 : -1;
     int err = dx + dy, x = (int)x0, y = (int)y0;
@@ -2261,7 +2262,8 @@ static TBN_UNUSED void tbn_gfx_line(int64_t x0, int64_t y0, int64_t x1, int64_t 
         if (e2 <= dx) { err += dx; y += sy; }
     }
 }
-static TBN_UNUSED void tbn_gfx_circle(int64_t cx, int64_t cy, int64_t r) {
+static TBN_UNUSED void tbn_gfx_circle(int64_t cx, int64_t cy, int64_t r, int64_t color) {
+    tbn_gfx_color = (int)color;
     int x = (int)r, y = 0, err = 1 - (int)r;
     while (x >= y) {
         tbn_gfx_set((int)cx + x, (int)cy + y); tbn_gfx_set((int)cx + y, (int)cy + x);
@@ -2273,14 +2275,98 @@ static TBN_UNUSED void tbn_gfx_circle(int64_t cx, int64_t cy, int64_t r) {
         else { x--; err += 2 * (y - x) + 1; }
     }
 }
-static TBN_UNUSED void tbn_gfx_rect(int64_t x, int64_t y, int64_t w, int64_t h) {
-    tbn_gfx_line(x, y, x + w, y);
-    tbn_gfx_line(x + w, y, x + w, y + h);
-    tbn_gfx_line(x + w, y + h, x, y + h);
-    tbn_gfx_line(x, y + h, x, y);
+static TBN_UNUSED void tbn_gfx_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t color) {
+    tbn_gfx_color = (int)color;
+    tbn_gfx_line(x, y, x + w, y, color);
+    tbn_gfx_line(x + w, y, x + w, y + h, color);
+    tbn_gfx_line(x + w, y + h, x, y + h, color);
+    tbn_gfx_line(x, y + h, x, y, color);
+}
+/* ---------- كتابة PNG بلا أي مكتبة خارجية ----------
+   PNG يحتاج ضغط deflate، ونحن نكتب كتلًا غير مضغوطة (stored blocks)
+   فيبقى الملف صحيحًا تمامًا ويفتحه أي متصفح، بلا zlib ولا اعتماد خارجي. */
+static uint32_t tbn_crc32(const unsigned char *d, size_t n, uint32_t crc) {
+    crc = ~crc;
+    for (size_t i = 0; i < n; i++) {
+        crc ^= d[i];
+        for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t)(-(int32_t)(crc & 1)));
+    }
+    return ~crc;
+}
+static uint32_t tbn_adler32(const unsigned char *d, size_t n) {
+    uint32_t a = 1, b = 0;
+    for (size_t i = 0; i < n; i++) { a = (a + d[i]) % 65521u; b = (b + a) % 65521u; }
+    return (b << 16) | a;
+}
+static void tbn_be32(unsigned char *o, uint32_t v) {
+    o[0] = (unsigned char)(v >> 24); o[1] = (unsigned char)(v >> 16);
+    o[2] = (unsigned char)(v >> 8);  o[3] = (unsigned char)v;
+}
+static void tbn_png_chunk(FILE *f, const char *type, const unsigned char *data, size_t n) {
+    unsigned char len[4];
+    tbn_be32(len, (uint32_t)n);
+    fwrite(len, 1, 4, f);
+    fwrite(type, 1, 4, f);
+    if (n) fwrite(data, 1, n, f);
+    uint32_t crc = tbn_crc32((const unsigned char *)type, 4, 0);
+    if (n) crc = tbn_crc32(data, n, crc);
+    unsigned char c[4];
+    tbn_be32(c, crc);
+    fwrite(c, 1, 4, f);
+}
+static TBN_UNUSED bool tbn_gfx_save_png(TbnString *path) {
+    FILE *f = fopen(path->data, "wb");
+    if (!f) return false;
+    static const unsigned char sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    fwrite(sig, 1, 8, f);
+    unsigned char ihdr[13];
+    tbn_be32(ihdr, (uint32_t)tbn_gfx_w);
+    tbn_be32(ihdr + 4, (uint32_t)tbn_gfx_h);
+    ihdr[8] = 8;   /* ٨ بت لكل قناة */
+    ihdr[9] = 2;   /* RGB */
+    ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+    tbn_png_chunk(f, "IHDR", ihdr, sizeof ihdr);
+
+    size_t stride = (size_t)tbn_gfx_w * 3;
+    size_t raw_len = (stride + 1) * (size_t)tbn_gfx_h;
+    unsigned char *raw = (unsigned char *)tbn_xmalloc(raw_len);
+    for (int y = 0; y < tbn_gfx_h; y++) {
+        raw[(size_t)y * (stride + 1)] = 0; /* بلا فلتر */
+        memcpy(raw + (size_t)y * (stride + 1) + 1, tbn_gfx_px + (size_t)y * stride, stride);
+    }
+    /* zlib: رأس + كتل stored + adler */
+    size_t blocks = (raw_len + 65534) / 65535;
+    if (blocks == 0) blocks = 1;
+    size_t zlen = 2 + raw_len + blocks * 5 + 4;
+    unsigned char *z = (unsigned char *)tbn_xmalloc(zlen);
+    size_t zp = 0;
+    z[zp++] = 0x78; z[zp++] = 0x01;
+    size_t off = 0;
+    for (size_t b = 0; b < blocks; b++) {
+        size_t n = raw_len - off;
+        if (n > 65535) n = 65535;
+        int final = (b + 1 == blocks);
+        z[zp++] = (unsigned char)(final ? 1 : 0);
+        z[zp++] = (unsigned char)(n & 0xFF);
+        z[zp++] = (unsigned char)(n >> 8);
+        z[zp++] = (unsigned char)(~n & 0xFF);
+        z[zp++] = (unsigned char)((~n >> 8) & 0xFF);
+        memcpy(z + zp, raw + off, n);
+        zp += n; off += n;
+    }
+    uint32_t ad = tbn_adler32(raw, raw_len);
+    z[zp++] = (unsigned char)(ad >> 24); z[zp++] = (unsigned char)(ad >> 16);
+    z[zp++] = (unsigned char)(ad >> 8);  z[zp++] = (unsigned char)ad;
+    tbn_png_chunk(f, "IDAT", z, zp);
+    tbn_png_chunk(f, "IEND", NULL, 0);
+    free(z); free(raw);
+    fclose(f);
+    return true;
 }
 static TBN_UNUSED bool tbn_gfx_save(TbnString *path) {
     if (!tbn_gfx_px) return false;
+    size_t pl = path->len;
+    if (pl > 4 && strcmp(path->data + pl - 4, ".png") == 0) return tbn_gfx_save_png(path);
     FILE *f = fopen(path->data, "wb");
     if (!f) return false;
     fprintf(f, "P6\n%d %d\n255\n", tbn_gfx_w, tbn_gfx_h);
