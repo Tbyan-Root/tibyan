@@ -160,7 +160,8 @@ function paint(src){
 }
 
 function highlight(){
-  computeGhost(false);
+  if (!ghostOff) computeGhost(false);
+  else ghost = null;
   const src = codeEl.value;
   let html;
   if (ghost && ghost.text) {
@@ -185,7 +186,8 @@ function syncGutter(){
 }
 
 /* ---------- الإكمال: نص باهت في آخر السطر، لا نافذة تغطي الكود ---------- */
-let ghost = null;   /* {text, start, end} */
+let ghost = null;    /* {text, start, end} */
+let ghostOff = false; /* أُخفي بـEscape حتى تتغير الكتابة */
 
 function currentWord(){
   const pos = codeEl.selectionStart;
@@ -219,15 +221,15 @@ codeEl.addEventListener('scroll', () => {
   hlEl.scrollTop = codeEl.scrollTop; hlEl.scrollLeft = codeEl.scrollLeft;
   gutter.scrollTop = codeEl.scrollTop;
 });
-codeEl.addEventListener('input', () => { highlight(); syncGutter(); save(); });
+codeEl.addEventListener('input', () => { ghostOff = false; highlight(); syncGutter(); save(); });
 
 codeEl.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); run('التشغيل'); return; }
-  if (e.ctrlKey && e.key === ' ') { e.preventDefault(); computeGhost(true); highlight(); return; }
+  if (e.ctrlKey && e.key === ' ') { e.preventDefault(); ghostOff = false; computeGhost(true); highlight(); return; }
   if ((e.key === 'Tab' || e.key === 'Enter') && ghost) {
     e.preventDefault(); acceptGhost(); return;
   }
-  if (e.key === 'Escape') { ghost = null; highlight(); return; }
+  if (e.key === 'Escape') { ghostOff = true; ghost = null; highlight(); return; }
   if (e.key === 'Tab') {
     e.preventDefault();
     const s2 = codeEl.selectionStart;
