@@ -36,3 +36,6 @@ editor-test
 
 # ثنائي البلاي جراوند
 /playground/playground
+
+# صور تولدها أمثلة الرسم عند التشغيل
+/*.png
