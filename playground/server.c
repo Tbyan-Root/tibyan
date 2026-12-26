@@ -5,6 +5,7 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <dirent.h>
+#include <limits.h>
 #include <netinet/in.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -21,6 +22,7 @@
 
 static const char *g_root = ".";
 static const char *g_tibyan = "./tibyan";
+static char g_tibyan_abs[PATH_MAX];   /* مسار مطلق: التشغيل يحدث داخل مجلد مؤقت */
 static const char *g_key = NULL;   /* مفتاح اختياري: حين يُضبط، لا يعمل إلا به */
 static int g_public = 0;           /* الاستماع على كل العناوين، للاستضافة */
 
@@ -83,7 +85,7 @@ static char *read_all(const char *path, size_t *len) {
 /* ---------- تشغيل المترجم ---------- */
 
 /* الكود يُكتب في ملف مؤقت باسم من عندنا، ولا يمرّ على الصدفة أبدًا. */
-static int run_tibyan(const char *code, const char *mode, char **out_o, char **out_e) {
+static int run_tibyan(const char *code, const char *mode, char **out_o, char **out_e, char **out_files) {
     char dir[] = "/tmp/tibyan-pg-XXXXXX";
     if (!mkdtemp(dir)) { *out_o = strdup(""); *out_e = strdup(""); return -1; }
     char src[300], so[300], se[300];
@@ -123,9 +125,11 @@ static int run_tibyan(const char *code, const char *mode, char **out_o, char **o
         closedir(ed);
     }
 
-    char cmd[1200];
-    snprintf(cmd, sizeof cmd, "'%s' %s '%s' > '%s' 2> '%s'",
-             g_tibyan, mode, src, so, se);
+    /* نشتغل داخل المجلد المؤقت: الملفات التي يكتبها البرنامج تُولد هنا
+       فلا تلوّث مجلد المستودع، ونستطيع عرضها بعد التشغيل */
+    char cmd[PATH_MAX * 2 + 256];
+    snprintf(cmd, sizeof cmd, "cd '%s' && '%s' %s 'main.tbn' > 'out.txt' 2> 'err.txt'",
+             dir, g_tibyan_abs[0] ? g_tibyan_abs : g_tibyan, mode);
     int rc = system(cmd);
     int status = (rc >= 0 && WIFEXITED(rc)) ? WEXITSTATUS(rc) : -1;
     *out_o = read_all(so, NULL); if (!*out_o) *out_o = strdup("");
@@ -143,6 +147,37 @@ static int run_tibyan(const char *code, const char *mode, char **out_o, char **o
             }
             *w = 0;
         }
+    }
+    /* الملفات التي أنشأها البرنامج: نقرأ صفحات HTML لنعرضها في الصفحة */
+    {
+        Buf fj = {0};
+        buf_puts(&fj, "[");
+        int firstf = 1;
+        DIR *gd = opendir(dir);
+        if (gd) {
+            struct dirent *de;
+            while ((de = readdir(gd))) {
+                size_t ln = strlen(de->d_name);
+                if (ln < 6 || strcmp(de->d_name + ln - 5, ".html") != 0) continue;
+                char gp[900];
+                snprintf(gp, sizeof gp, "%s/%s", dir, de->d_name);
+                size_t glen = 0;
+                char *gc = read_all(gp, &glen);
+                if (!gc) continue;
+                if (glen > 400000) { free(gc); unlink(gp); continue; }
+                buf_puts(&fj, firstf ? "{\"name\":\"" : ",{\"name\":\"");
+                json_escape(&fj, de->d_name);
+                buf_puts(&fj, "\",\"html\":\"");
+                json_escape(&fj, gc);
+                buf_puts(&fj, "\"}");
+                free(gc);
+                firstf = 0;
+                unlink(gp);
+            }
+            closedir(gd);
+        }
+        buf_puts(&fj, "]");
+        *out_files = fj.p ? fj.p : strdup("[]");
     }
     unlink(src); unlink(so); unlink(se);
     /* تنظيف نسخ الأمثلة قبل حذف المجلد */
@@ -299,6 +334,10 @@ int main(int argc, char **argv) {
     addr.sin_port = htons((uint16_t)port);
     /* محلي افتراضيًا. الاستضافة تحتاج --public، ولا تُقبل بلا مفتاح:
        الصفحة تنفّذ ما يُلصق فيها، فلا تُترك مفتوحة للعالم. */
+    {
+        char resolved[PATH_MAX];
+        if (realpath(g_tibyan, resolved)) snprintf(g_tibyan_abs, sizeof g_tibyan_abs, "%s", resolved);
+    }
     if (g_public && !g_key) {
         fprintf(stderr, "رفض: --public يحتاج مفتاحًا (--key أو --key-env)\n");
         return 1;
@@ -370,14 +409,16 @@ int main(int argc, char **argv) {
             const char *mode = !strncmp(path, "/check", 6) ? "check"
                              : !strncmp(path, "/fmt", 4)   ? "fmt --stdout"
                                                            : "run";
-            char *o = NULL, *e = NULL;
-            int rc = run_tibyan(body, mode, &o, &e);
+            char *o = NULL, *e = NULL, *files = NULL;
+            int rc = run_tibyan(body, mode, &o, &e, &files);
             Buf b = {0};
             buf_printf(&b, "{\"code\":%d,\"stdout\":\"", rc);
             json_escape(&b, o);
             buf_puts(&b, "\",\"stderr\":\"");
             json_escape(&b, e);
-            buf_puts(&b, "\"}");
+            buf_puts(&b, "\",\"files\":");
+            buf_puts(&b, files ? files : "[]");
+            buf_puts(&b, "}");
             respond(fd, 200, "application/json; charset=utf-8", b.p, b.n);
             free(b.p); free(o); free(e);
         } else {
