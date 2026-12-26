@@ -217,20 +217,20 @@ function drawGuides(){
     if (!lead) continue;
     const ok = lead % 4 === 0;
     const cls = ok ? 'g-ok' : 'g-bad';
-    const y = padT + i * lh + lh * 0.55;      /* خط قاعدة السطر */
+    const y = padT + i * lh + lh * 0.62;      /* خط قاعدة السطر */
     /* الساق: نازلة من السطر اللي فوق لحد قاعدة هذا السطر، بلا زيادة تحته */
     const v = document.createElement('div');
     v.className = 'guide ' + cls;
-    v.style.top = (y - lh) + 'px';
-    v.style.height = lh + 'px';
-    v.style.right = (padR + cw * 0.5) + 'px';
+    v.style.top = (y - lh + 5) + 'px';        /* فاصل صغير من فوق */
+    v.style.height = (lh - 5) + 'px';
+    v.style.right = (padR + cw * 0.5 + 3) + 'px';
     frag.appendChild(v);
     /* القدم النائمة: بطول عدد المسافات نفسه */
     const f = document.createElement('div');
     f.className = 'elbow ' + cls;
     f.style.top = y + 'px';
-    f.style.width = (lead * cw) + 'px';
-    f.style.right = (padR + cw * 0.5) + 'px';
+    f.style.width = Math.max(3, lead * cw - 6) + 'px';   /* فاصل عن الكلمة */
+    f.style.right = (padR + cw * 0.5 + 3) + 'px';
     frag.appendChild(f);
   }
   guidesEl.replaceChildren(frag);
