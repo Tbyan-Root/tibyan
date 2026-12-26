@@ -34,6 +34,17 @@ case "$out" in *'خطأ في ملف'*'السطر ١'*'الإصلاح'*) ok "show
 out=$(printf 'دالة ف() صحيح:\n      أرجع ٧\n' | curl -s --data-binary @- "http://127.0.0.1:$PORT/fmt")
 case "$out" in *'    الراجع ٧'*) ok "formats code";; *) bad "formats code [$out]";; esac
 
+out=$(curl -s "http://127.0.0.1:$PORT/words.json")
+if printf '%s' "$out" | grep -q '"keywords"' && \
+   printf '%s' "$out" | grep -q 'الراجع' && \
+   printf '%s' "$out" | grep -q 'اطبع'; then
+    ok "words list generated from the language"
+else bad "words list generated from the language"; fi
+case "$out" in
+    *'"("'*|*'TK_'*) bad "words list has no stray symbols";;
+    *) ok "words list has no stray symbols";;
+esac
+
 out=$(curl -s "http://127.0.0.1:$PORT/examples")
 case "$out" in \[*'basics.tbn'*) ok "lists examples";; *) bad "lists examples";; esac
 
