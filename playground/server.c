@@ -22,7 +22,7 @@
 
 static const char *g_root = ".";
 static const char *g_tibyan = "./tibyan";
-static char g_tibyan_abs[PATH_MAX];   /* مسار مطلق: التشغيل يحدث داخل مجلد مؤقت */
+static char g_tibyan_abs[PATH_MAX * 2];   /* مسار مطلق: التشغيل يحدث داخل مجلد مؤقت */
 static const char *g_key = NULL;   /* مفتاح اختياري: حين يُضبط، لا يعمل إلا به */
 static int g_public = 0;           /* الاستماع على كل العناوين، للاستضافة */
 
@@ -334,9 +334,21 @@ int main(int argc, char **argv) {
     addr.sin_port = htons((uint16_t)port);
     /* محلي افتراضيًا. الاستضافة تحتاج --public، ولا تُقبل بلا مفتاح:
        الصفحة تنفّذ ما يُلصق فيها، فلا تُترك مفتوحة للعالم. */
+    /* مسار مطلق بلا realpath: realpath غير معلنة تحت _POSIX_C_SOURCE وحدها */
     {
-        char resolved[PATH_MAX];
-        if (realpath(g_tibyan, resolved)) snprintf(g_tibyan_abs, sizeof g_tibyan_abs, "%s", resolved);
+        char cwd[PATH_MAX];
+        const char *base = g_tibyan;
+        size_t bl = strlen(base);
+        if (base[0] != '/' && getcwd(cwd, sizeof cwd)) {
+            size_t cl = strlen(cwd);
+            if (cl + 1 + bl + 1 < sizeof g_tibyan_abs) {
+                memcpy(g_tibyan_abs, cwd, cl);
+                g_tibyan_abs[cl] = '/';
+                memcpy(g_tibyan_abs + cl + 1, base, bl + 1);
+            }
+        } else if (bl + 1 < sizeof g_tibyan_abs) {
+            memcpy(g_tibyan_abs, base, bl + 1);
+        }
     }
     if (g_public && !g_key) {
         fprintf(stderr, "رفض: --public يحتاج مفتاحًا (--key أو --key-env)\n");
