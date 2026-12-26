@@ -33,8 +33,9 @@
 #else
 #define TBN_UNUSED
 #endif
-#if defined(__GNUC__) && !defined(__clang__)
-/* تكرار لا نهائي في كود المستخدم يمسكه حارس العمق وقت التشغيل،
+#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 12)
+/* -Winfinite-recursion ظهر في GCC 12؛ على GCC 11 التحذير غير معروف
+   و#pragma به مع -Werror يكسر البناء. تكرار لا نهائي في كود المستخدم يمسكه حارس العمق وقت التشغيل،
    لا تحذير مترجم C يمنع البناء */
 #pragma GCC diagnostic ignored "-Winfinite-recursion"
 #endif
