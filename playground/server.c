@@ -295,6 +295,8 @@ int main(int argc, char **argv) {
 
         if (!strcmp(method, "GET") && !strcmp(path, "/")) {
             serve_file(fd, "playground/index.html", "text/html; charset=utf-8");
+        } else if (!strcmp(method, "GET") && !strcmp(path, "/words.json")) {
+            serve_file(fd, "playground/words.json", "application/json; charset=utf-8");
         } else if (!strcmp(method, "GET") && !strcmp(path, "/examples")) {
             serve_examples(fd);
         } else if (!strcmp(method, "POST") &&

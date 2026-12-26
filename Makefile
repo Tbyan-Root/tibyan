@@ -36,7 +36,12 @@ test: tibyan editor-test playground/playground
 
 
 # ---- بلاي جراوند: خادم محلي يشغّل المترجم الحقيقي ----
-playground/playground: playground/server.c
+
+# قائمة كلمات البلاي جراوند، مولّدة من المصدر حتى تبقى مطابقة للغة
+playground/words.json: src/lexer.c src/stdlib.c src/stdlib_tibyan.h playground/gen_words.sh
+	sh playground/gen_words.sh $@
+
+playground/playground: playground/server.c playground/words.json
 	$(CC) $(CFLAGS) -o $@ $<
 
 playground: tibyan playground/playground
@@ -46,6 +51,7 @@ playground: tibyan playground/playground
 	./playground/playground --root . --tibyan ./tibyan --port 8787
 
 .PHONY: playground
+
 
 install: tibyan man/tibyan.1
 	install -d $(BINDIR) $(MANDIR)

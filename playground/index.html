@@ -8,39 +8,57 @@
   :root{
     --bg:#0f1216; --panel:#161b22; --line:#232b36; --fg:#e6edf3;
     --dim:#8b949e; --accent:#2ea043; --err:#f85149; --errbg:#2d1416;
+    --kw:#ff7b72; --bi:#79c0ff; --lib:#d2a8ff; --ty:#ffa657;
+    --str:#a5d6ff; --num:#79c0ff; --cm:#8b949e; --op:#c9d1d9;
   }
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--fg);
     font-family:"Segoe UI","Noto Naskh Arabic",system-ui,sans-serif;height:100vh;
     display:flex;flex-direction:column}
-  header{display:flex;align-items:center;gap:12px;padding:10px 16px;
+  header{display:flex;align-items:center;gap:10px;padding:9px 14px;
     border-bottom:1px solid var(--line);background:var(--panel);flex-wrap:wrap}
-  h1{font-size:16px;margin:0;font-weight:600}
+  h1{font-size:15px;margin:0;font-weight:600;white-space:nowrap}
   .spacer{flex:1}
   button,select{font-family:inherit;font-size:14px;border-radius:8px;cursor:pointer}
-  button{background:#21262d;color:var(--fg);border:1px solid var(--line);padding:8px 14px}
+  button{background:#21262d;color:var(--fg);border:1px solid var(--line);padding:7px 13px}
   button:hover{background:#2d333b}
   button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
-  button.primary:hover{filter:brightness(1.1)}
-  select{background:#21262d;color:var(--fg);border:1px solid var(--line);padding:8px}
+  select{background:#21262d;color:var(--fg);border:1px solid var(--line);padding:7px;max-width:180px}
   main{flex:1;display:grid;grid-template-columns:1.15fr 1fr;min-height:0}
   @media (max-width:900px){main{grid-template-columns:1fr;grid-template-rows:1fr 1fr}}
   .pane{display:flex;flex-direction:column;min-height:0;border-left:1px solid var(--line)}
   .pane:first-child{border-left:none}
-  .pane-head{padding:6px 12px;font-size:13px;color:var(--dim);
-    border-bottom:1px solid var(--line);background:var(--panel);display:flex;gap:8px;align-items:center}
-  .editwrap{flex:1;display:flex;min-height:0;overflow:hidden;background:#0d1117}
-  #gutter{width:52px;padding:12px 6px;text-align:left;color:#4d5866;font:14px/1.55 ui-monospace,monospace;
-    background:#0d1117;border-left:1px solid var(--line);overflow:hidden;user-select:none;white-space:pre}
-  #code{flex:1;border:0;outline:0;resize:none;padding:12px;background:#0d1117;color:var(--fg);
-    font:14px/1.55 ui-monospace,"Cascadia Mono",monospace;direction:rtl;text-align:right;tab-size:4}
-  #out{flex:1;overflow:auto;padding:12px;color:#c9d1d9;margin:0;font:14px/1.6 ui-monospace,monospace;
-    white-space:pre-wrap;word-break:break-word}
-  .status{padding:6px 12px;font-size:13px;border-top:1px solid var(--line);background:var(--panel)}
+  .pane-head{padding:5px 12px;font-size:13px;color:var(--dim);
+    border-bottom:1px solid var(--line);background:var(--panel)}
+  .editwrap{flex:1;display:flex;min-height:0;overflow:hidden;background:#0d1117;position:relative}
+  #gutter{width:52px;padding:12px 6px;text-align:left;color:#4d5866;
+    font:14px/1.55 ui-monospace,monospace;background:#0d1117;border-left:1px solid var(--line);
+    overflow:hidden;user-select:none;white-space:pre}
+  .codewrap{position:relative;flex:1;min-width:0}
+  #hl,#code{position:absolute;inset:0;margin:0;padding:12px;border:0;
+    font:14px/1.55 ui-monospace,"Cascadia Mono",monospace;
+    white-space:pre-wrap;word-break:break-word;overflow:auto;
+    direction:rtl;text-align:right;tab-size:4}
+  #hl{pointer-events:none;color:var(--fg)}
+  #code{background:transparent;color:transparent;caret-color:#fff;resize:none;outline:0}
+  #code::selection{background:#264f78;color:transparent}
+  .k{color:var(--kw)} .b{color:var(--bi)} .l{color:var(--lib)} .t{color:var(--ty)}
+  .s{color:var(--str)} .n{color:var(--num)} .c{color:var(--cm);font-style:italic}
+  .o{color:var(--op)}
+  #suggest{position:absolute;z-index:9;background:#1c2430;border:1px solid #30465f;
+    border-radius:8px;padding:4px;min-width:200px;max-height:230px;overflow:auto;
+    box-shadow:0 8px 24px #0008;font:13px/1.5 ui-monospace,monospace}
+  #suggest div{padding:4px 8px;border-radius:5px;cursor:pointer;display:flex;
+    justify-content:space-between;gap:12px}
+  #suggest div.sel{background:#26456b}
+  #suggest small{color:var(--dim)}
+  #out{flex:1;overflow:auto;padding:12px;margin:0;font:14px/1.6 ui-monospace,monospace;
+    white-space:pre-wrap;word-break:break-word;color:#c9d1d9}
+  .status{padding:5px 12px;font-size:13px;border-top:1px solid var(--line);background:var(--panel)}
   .ok{color:var(--accent)} .bad{color:var(--err)}
-  #errbox{background:var(--errbg);border-bottom:2px solid var(--err);padding:12px;
+  #errbox{background:var(--errbg);border-bottom:2px solid var(--err);padding:11px;
     color:#ffb3ae;font:14px/1.7 ui-monospace,monospace;white-space:pre-wrap;display:none}
-  #errbox b{color:#ff7b72;font-weight:700}
+  #errbox b{color:#ff7b72}
   .hint{color:var(--dim);font-size:12px}
 </style>
 </head>
@@ -53,19 +71,23 @@
   <button id="fmt">نسّق</button>
   <button id="clear">مسح الناتج</button>
   <span class="spacer"></span>
-  <span class="hint">Ctrl+Enter للتشغيل · المسافة البادئة ٤ مسافات</span>
+  <span class="hint">Ctrl+Enter تشغيل · Ctrl+Space إكمال · Tab مسافة</span>
 </header>
 <main>
   <section class="pane">
-    <div class="pane-head"><span>main.tbn</span></div>
+    <div class="pane-head">main.tbn</div>
     <div class="editwrap">
       <div id="gutter">1</div>
-      <textarea id="code" spellcheck="false"></textarea>
+      <div class="codewrap">
+        <pre id="hl"></pre>
+        <textarea id="code" spellcheck="false" autocomplete="off"></textarea>
+      </div>
+      <div id="suggest" hidden></div>
     </div>
     <div class="status" id="status">جاهز</div>
   </section>
   <section class="pane">
-    <div class="pane-head"><span>الناتج</span></div>
+    <div class="pane-head">الناتج</div>
     <div id="errbox"></div>
     <pre id="out"></pre>
   </section>
@@ -73,16 +95,79 @@
 <script>
 const KEY = new URLSearchParams(location.search).get('k') || '';
 const withKey = p => KEY ? p + '?k=' + encodeURIComponent(KEY) : p;
+
 const codeEl = document.getElementById('code');
+const hlEl   = document.getElementById('hl');
 const gutter = document.getElementById('gutter');
 const outEl  = document.getElementById('out');
 const errEl  = document.getElementById('errbox');
 const statusEl = document.getElementById('status');
+const sugEl  = document.getElementById('suggest');
 
 const START = `# اكتب كودك هنا ثم اضغط شغّل
 متغير الاسم: نص = "تبيان"
 اعرض "أهلًا بـ" + الاسم
 `;
+
+/* ---------- كلمات اللغة، تأتي من المترجم نفسه ---------- */
+let WORDS = {keywords:[], builtins:[], libs:[]};
+const KIND = new Map();   /* كلمة → نوعها */
+fetch(withKey('/words.json')).then(r => r.json()).then(w => {
+  WORDS = w;
+  for (const k of w.keywords) KIND.set(k, 'k');
+  for (const b of w.builtins) KIND.set(b, 'b');
+  for (const l of w.libs)     KIND.set(l, 'l');
+  ['صحيح','عشري','نص','منطقي','قائمة','قاموس','أي','فراغ'].forEach(t => KIND.set(t, 't'));
+  highlight();
+  buildList();
+}).catch(() => {});
+
+const TYPES = ['صحيح','عشري','نص','منطقي','قائمة','قاموس','أي','فراغ'];
+let ALL = [];
+function buildList(){
+  const seen = new Set();
+  ALL = [];
+  const push = (w, kind) => { if (w && !seen.has(w)) { seen.add(w); ALL.push({w, kind}); } };
+  for (const k of WORDS.keywords) push(k, 'كلمة');
+  for (const t of TYPES) push(t, 'نوع');
+  for (const b of WORDS.builtins) push(b, 'دالة');
+  for (const l of WORDS.libs) push(l, 'مكتبة');
+}
+
+/* ---------- تلوين ---------- */
+const AR = '\\u0600-\\u06FF';
+const RE = new RegExp(
+  '(#[^\\n]*)' +                                   /* 1 تعليق */
+  '|("(?:[^"\\\\]|\\\\.)*"|\'(?:[^\'\\\\]|\\\\.)*\')' + /* 2 نص */
+  '|([0-9\\u0660-\\u0669]+(?:[.\\u066B][0-9\\u0660-\\u0669]+)?)' + /* 3 عدد */
+  '|([' + AR + '_][\\w' + AR + '_]*)' +            /* 4 كلمة */
+  '|([^\\s])',                                     /* 5 أي رمز آخر */
+  'g');
+
+function esc(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+function highlight(){
+  const src = codeEl.value;
+  let html = '', last = 0;
+  RE.lastIndex = 0;
+  let m;
+  while ((m = RE.exec(src)) !== null) {
+    if (m.index > last) html += esc(src.slice(last, m.index));
+    const [all, cm, str, num, word] = m;
+    if (cm) html += '<span class="c">' + esc(cm) + '</span>';
+    else if (str) html += '<span class="s">' + esc(str) + '</span>';
+    else if (num) html += '<span class="n">' + esc(num) + '</span>';
+    else if (word) {
+      const kind = KIND.get(word);
+      html += kind ? '<span class="' + kind + '">' + esc(word) + '</span>' : esc(word);
+    } else html += '<span class="o">' + esc(all) + '</span>';
+    last = m.index + all.length;
+  }
+  html += esc(src.slice(last));
+  hlEl.innerHTML = html + '\n';
+  hlEl.scrollTop = codeEl.scrollTop;
+  hlEl.scrollLeft = codeEl.scrollLeft;
+}
 
 function syncGutter(){
   const n = codeEl.value.split('\n').length;
@@ -91,29 +176,96 @@ function syncGutter(){
   gutter.textContent = s;
   gutter.scrollTop = codeEl.scrollTop;
 }
-codeEl.addEventListener('input', () => { syncGutter(); localStorage.setItem('tibyan.code', codeEl.value); });
-codeEl.addEventListener('scroll', () => { gutter.scrollTop = codeEl.scrollTop; });
+
+/* ---------- الإكمال ---------- */
+let sugItems = [], sugIdx = 0, sugStart = 0, sugEnd = 0;
+
+function currentWord(){
+  const pos = codeEl.selectionStart;
+  const v = codeEl.value;
+  let i = pos;
+  while (i > 0 && /[\w\u0600-\u06FF_]/.test(v[i-1])) i--;
+  return {word: v.slice(i, pos), start: i, end: pos};
+}
+
+function showSuggest(force){
+  const {word, start, end} = currentWord();
+  if (!word && !force) { hideSuggest(); return; }
+  const q = word;
+  const hits = ALL.filter(o => o.w.startsWith(q) && o.w !== q).slice(0, 9);
+  if (!hits.length) { hideSuggest(); return; }
+  sugItems = hits; sugIdx = 0; sugStart = start; sugEnd = end;
+  sugEl.innerHTML = hits.map((o, i) =>
+    '<div class="' + (i === 0 ? 'sel' : '') + '" data-i="' + i + '">' +
+    '<span>' + o.w + '</span><small>' + o.kind + '</small></div>').join('');
+  sugEl.hidden = false;
+  const r = codeEl.getBoundingClientRect();
+  const wrap = codeEl.parentElement.getBoundingClientRect();
+  sugEl.style.right = '12px';
+  sugEl.style.top = Math.min(r.height - 60, 120) + 'px';
+  [...sugEl.children].forEach(el => el.onmousedown = e => {
+    e.preventDefault(); applySuggest(+el.dataset.i);
+  });
+}
+
+function hideSuggest(){ sugEl.hidden = true; sugItems = []; }
+
+function applySuggest(i){
+  const o = sugItems[i];
+  if (!o) return;
+  const v = codeEl.value;
+  codeEl.value = v.slice(0, sugStart) + o.w + v.slice(sugEnd);
+  const p = sugStart + o.w.length;
+  codeEl.setSelectionRange(p, p);
+  hideSuggest(); highlight(); syncGutter(); save();
+}
+
+/* ---------- أحداث المحرر ---------- */
+codeEl.addEventListener('scroll', () => {
+  hlEl.scrollTop = codeEl.scrollTop; hlEl.scrollLeft = codeEl.scrollLeft;
+  gutter.scrollTop = codeEl.scrollTop;
+});
+codeEl.addEventListener('input', () => { highlight(); syncGutter(); save(); showSuggest(false); });
+codeEl.addEventListener('click', () => { hideSuggest(); });
+codeEl.addEventListener('blur', () => setTimeout(hideSuggest, 120));
+
 codeEl.addEventListener('keydown', e => {
+  if (!sugEl.hidden && sugItems.length) {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      sugIdx = (sugIdx + (e.key === 'ArrowDown' ? 1 : sugItems.length - 1)) % sugItems.length;
+      [...sugEl.children].forEach((el, i) => el.classList.toggle('sel', i === sugIdx));
+      sugEl.children[sugIdx].scrollIntoView({block:'nearest'});
+      return;
+    }
+    if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); applySuggest(sugIdx); return; }
+    if (e.key === 'Escape') { e.preventDefault(); hideSuggest(); return; }
+  }
+  if (e.ctrlKey && e.key === ' ') { e.preventDefault(); showSuggest(true); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); run('التشغيل'); return; }
   if (e.key === 'Tab') {
     e.preventDefault();
     const s = codeEl.selectionStart;
     codeEl.setRangeText('    ', s, codeEl.selectionEnd, 'end');
-    syncGutter();
+    highlight(); syncGutter(); save();
   }
 });
 
+function save(){ localStorage.setItem('tibyan.code', codeEl.value); }
+
 const saved = localStorage.getItem('tibyan.code');
 codeEl.value = saved !== null ? saved : START;
-syncGutter();
+highlight(); syncGutter();
 
+/* ---------- التشغيل ---------- */
 async function call(path, label){
   statusEl.textContent = '… ' + label;
   statusEl.className = 'status';
   errEl.style.display = 'none';
   const t0 = performance.now();
-  let res, data;
+  let data;
   try {
-    res = await fetch(withKey(path), {method:'POST', body: codeEl.value});
+    const res = await fetch(withKey(path), {method:'POST', body: codeEl.value});
     data = await res.json();
   } catch (e) {
     statusEl.textContent = 'تعذّر الوصول إلى الخادم: ' + e.message;
@@ -122,9 +274,7 @@ async function call(path, label){
   }
   const ms = Math.round(performance.now() - t0);
   const err = (data.stderr || '').trim();
-  const out = (data.stdout || '');
   if (err) {
-    // كل سطر خطأ في سطر منفصل، بارز
     errEl.innerHTML = '';
     for (const line of err.split('\n')) {
       const div = document.createElement('div');
@@ -134,22 +284,25 @@ async function call(path, label){
     }
     errEl.style.display = 'block';
   }
-  outEl.textContent = out || (err ? '' : '(لا مخرجات)');
+  outEl.textContent = data.stdout || (err ? '' : '(لا مخرجات)');
   if (data.code === 0) { statusEl.textContent = '✓ ' + label + ' تم في ' + ms + ' مللي ثانية'; statusEl.className = 'status ok'; }
   else { statusEl.textContent = '✗ ' + label + ' فشل (رمز ' + data.code + ')'; statusEl.className = 'status bad'; }
 }
+const run = l => call('/run', l);
 
-document.getElementById('run').onclick   = () => call('/run', 'التشغيل');
+document.getElementById('run').onclick   = () => run('التشغيل');
 document.getElementById('check').onclick = () => call('/check', 'الفحص');
+document.getElementById('clear').onclick = () => {
+  outEl.textContent=''; errEl.style.display='none'; errEl.innerHTML='';
+  statusEl.textContent='جاهز'; statusEl.className='status';
+};
 document.getElementById('fmt').onclick = async () => {
   statusEl.textContent = '… التنسيق';
   try {
     const res = await fetch(withKey('/fmt'), {method:'POST', body: codeEl.value});
     const data = await res.json();
     if (data.code === 0 && data.stdout) {
-      codeEl.value = data.stdout;
-      localStorage.setItem('tibyan.code', data.stdout);
-      syncGutter();
+      codeEl.value = data.stdout; save(); highlight(); syncGutter();
       statusEl.textContent = '✓ نُسّق الملف'; statusEl.className = 'status ok';
       errEl.style.display = 'none';
     } else {
@@ -160,10 +313,6 @@ document.getElementById('fmt').onclick = async () => {
     statusEl.textContent = 'تعذّر الوصول إلى الخادم'; statusEl.className = 'status bad';
   }
 };
-document.getElementById('clear').onclick = () => { outEl.textContent=''; errEl.style.display='none'; errEl.innerHTML=''; statusEl.textContent='جاهز'; statusEl.className='status'; };
-document.addEventListener('keydown', e => {
-  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); call('/run','التشغيل'); }
-});
 
 fetch(withKey('/examples')).then(r => r.json()).then(list => {
   const sel = document.getElementById('examples');
@@ -174,9 +323,7 @@ fetch(withKey('/examples')).then(r => r.json()).then(list => {
   }
   sel.onchange = () => {
     if (!sel.value) return;
-    codeEl.value = sel.value;
-    localStorage.setItem('tibyan.code', sel.value);
-    syncGutter();
+    codeEl.value = sel.value; save(); highlight(); syncGutter();
     sel.selectedIndex = 0;
   };
 }).catch(() => {});
