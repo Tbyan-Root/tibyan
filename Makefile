@@ -4,7 +4,7 @@ CFLAGS ?= -std=c11 -Wall -Wextra -Werror -O2
 VERSION := $(shell cat VERSION)
 CFLAGS += -DTIBYAN_VERSION=\"$(VERSION)\"
 SRC := src/lexer.c src/parser.c src/typecheck.c src/codegen.c src/loader.c src/stdlib.c src/editor.c src/tools.c src/main.c
-HDR := src/ast.h src/lexer.h src/parser.h src/typecheck.h src/codegen.h src/loader.h src/stdlib.h src/stdlib_tibyan.h src/runtime_text.h src/runtime_sqlite_text.h src/editor.h src/tools.h src/version.h
+HDR := src/ast.h src/lexer.h src/parser.h src/typecheck.h src/codegen.h src/loader.h src/stdlib.h src/stdlib_tibyan.h src/runtime_text.h src/runtime_sqlite_text.h src/runtime_threads_text.h src/editor.h src/tools.h src/version.h
 PREFIX ?= /usr/local
 DESTDIR ?=
 BINDIR := $(DESTDIR)$(PREFIX)/bin
@@ -18,6 +18,9 @@ src/runtime_text.h: src/runtime_template.c tools/gen_runtime
 
 src/runtime_sqlite_text.h: src/runtime_sqlite.c tools/gen_runtime
 	./tools/gen_runtime src/runtime_sqlite.c src/runtime_sqlite_text.h RUNTIME_SQLITE
+
+src/runtime_threads_text.h: src/runtime_threads.c tools/gen_runtime
+	./tools/gen_runtime src/runtime_threads.c src/runtime_threads_text.h RUNTIME_THREADS
 
 # version.h مولّد من VERSION وقت البناء، لا ملف مصدر يُنسى رفعه فيكسر clone نظيفًا
 src/version.h: VERSION
@@ -71,6 +74,6 @@ release: tibyan
 	sh tools/make_release.sh $(VERSION)
 
 clean:
-	rm -f tibyan editor-test tools/gen_runtime src/runtime_text.h src/runtime_sqlite_text.h src/version.h
+	rm -f tibyan editor-test tools/gen_runtime src/runtime_text.h src/runtime_sqlite_text.h src/runtime_threads_text.h src/version.h
 
 .PHONY: all test install uninstall release clean

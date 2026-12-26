@@ -13,6 +13,7 @@ tibyan-run-tmp*
 tibyan-bench-tmp*
 src/runtime_text.h
 src/runtime_sqlite_text.h
+src/runtime_threads_text.h
 tools/gen_runtime
 tibyan
 editor-test

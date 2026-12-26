@@ -193,6 +193,16 @@ expect_ok "http server answers a request" "HTTP/1.1 200 OK" 'استورد "خا�
 أغلق(اتصال)
 أغلق_مقبس(عميل)
 أغلق_مقبس(خ)'
+expect_ok "threads talk through a channel" "من عامل" 'استورد "خيوط"
+ثابت القناة: صحيح = قناة()
+دالة عامل():
+    أرسل_لقناة(القناة، "من عامل")
+متغير خ: صحيح = شغّل_خيط("عامل")
+اطبع(استقبل_من_قناة(القناة))
+انتظر_خيط(خ)
+أغلق_قناة(القناة)'
+expect_ok "thread count is sane" "صح" 'استورد "خيوط"
+اطبع(عدد_الأنوية() > ٠)'
 # قاعدة تحتاج مكتبة SQLite في النظام؛ نتخطى اختبارها لو غير متاحة
 printf 'int main(void){return 0;}\n' > "$TMP/sq.c"
 if cc "$TMP/sq.c" -l:libsqlite3.so.0 -o "$TMP/sq" 2>/dev/null; then HAVE_SQLITE=1; else HAVE_SQLITE=0; fi

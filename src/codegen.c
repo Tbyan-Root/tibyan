@@ -1246,8 +1246,10 @@ static void gen_stmts(Stmt *s, Type ret) {
 
 #include "runtime_text.h"
 #include "runtime_sqlite_text.h"
+#include "runtime_threads_text.h"
 
 bool tbn_needs_sqlite = false;
+bool tbn_needs_threads = false;
 
 static void gen_func_signature(Func *f, bool proto) {
     char *m = mangle_fn(f->name);
@@ -1346,6 +1348,14 @@ void codegen_program(Program *prog, FILE *out) {
         if (tibyan_name_eq(prog->libs[li], "قاعدة")) tbn_needs_sqlite = true;
     if (tbn_needs_sqlite) {
         fputs(RUNTIME_SQLITE, out);
+        fputc('\n', out);
+    }
+    /* خيوط: نضيف واجهة pthreads فقط لمن استوردها */
+    tbn_needs_threads = false;
+    for (size_t li = 0; li < prog->nlibs; li++)
+        if (tibyan_name_eq(prog->libs[li], "خيوط")) tbn_needs_threads = true;
+    if (tbn_needs_threads) {
+        fputs(RUNTIME_THREADS, out);
         fputc('\n', out);
     }
     /* بنى */
@@ -1518,4 +1528,26 @@ void codegen_program(Program *prog, FILE *out) {
     ind(); fputs("return 0;\n", O);
     indent_level = 0;
     fputs("}\n", out);
+    if (tbn_needs_threads) {
+        /* كل دالة بلا معاملات يمكن تشغيلها في خيط. نولّد لكل واحدة غلافًا
+           بلا معاملات ولا قيمة إرجاع، فيُنادى بنوعه الصحيح ولا يفسد نوع الإرجاع
+           (دالة بلا نوع إرجاع معلن تُرجع قيمة داخلية في C، ولا يصح نداؤها عبر مؤشر فراغ). */
+        fputs("\n/* أغلفة الخيوط: نداء بالنوع الصحيح، وقيمة الإرجاع تُهمَل */\n", out);
+        for (Func *tf = prog->funcs; tf; tf = tf->next) {
+            if (tf->nparams != 0 || tf->extern_symbol) continue;
+            char *tm = mangle_fn(tf->name);
+            fprintf(out, "static TBN_UNUSED void tbn_thread_wrap_%s(void) { (void)%s(); }\n", tm, tm);
+            tibyan_xfree(tm);
+        }
+        fputs("\n/* جدول دوال الخيوط: الاسم العربي الذي يكتبه الطالب */\n", out);
+        fputs("const TbnThreadEntry tbn_thread_fns[] = {\n", out);
+        for (Func *tf = prog->funcs; tf; tf = tf->next) {
+            if (tf->nparams != 0 || tf->extern_symbol) continue;
+            char *tm = mangle_fn(tf->name);
+            fprintf(out, "    {\"%s\", tbn_thread_wrap_%s},\n", tf->name, tm);
+            tibyan_xfree(tm);
+        }
+        fputs("    {NULL, NULL}\n};\n", out);
+        fputs("const int tbn_thread_fn_count = (int)(sizeof(tbn_thread_fns)/sizeof(tbn_thread_fns[0]) - 1);\n", out);
+    }
 }

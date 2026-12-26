@@ -5,6 +5,8 @@
 #include <stdbool.h>
 /* هل يحتاج البرنامج ربط مكتبة SQLite في النظام؟ */
 extern bool tbn_needs_sqlite;
+/* هل يحتاج البرنامج ربط pthread؟ */
+extern bool tbn_needs_threads;
 void codegen_program(Program *prog, FILE *out);
 char *mangle_name(const char *name);
 #endif

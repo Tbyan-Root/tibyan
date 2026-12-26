@@ -240,6 +240,8 @@ static int compile_tbn(const char *input, const char *output,
         sqlite_flag = n;
         argv[n++] = windows ? "-lsqlite3" : "-l:libsqlite3.so.0";
     }
+    /* خيوط: pthread جزء من libc في لينكس وماك، والوسيط يفعّل تعريفاتها */
+    if (tbn_needs_threads) argv[n++] = "-pthread";
     argv[n] = NULL;
     int rc = run_cc_quiet(argv);
     if (rc != 0 && sqlite_flag >= 0 && !windows) {
