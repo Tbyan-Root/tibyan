@@ -1,4 +1,5 @@
 #include "typecheck.h"
+#include "parser.h"
 #include "stdlib.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,7 +37,7 @@ static void check_type_exists(Checker *c, const char *file, int line,
     if (t == TY_STRUCT && !find_struct(c->prog, tn)) {
         char msg[256];
         snprintf(msg, sizeof msg, "بنية غير معرّفة: %s", tn ? tn : "?");
-        tibyan_error(file, line, msg, "عرّفها أولًا بـ «بنية الاسم { ... }»");
+        tibyan_error(file, line, msg, "عرّفها أولًا بـ «سجل الاسم:» ثم حقولها بمسافة بادئة");
     }
 }
 static void add_var(Checker *c, char *name, Type t, char *tn, bool is_const) {
@@ -132,6 +133,9 @@ static Type check_expr(Checker *c, Expr *e) {
         }
         for (size_t i = 0; i < e->nargs; i++) {
             Type at = check_expr(c, e->args[i]);
+            if (at == TY_VOID)
+                tibyan_error(e->args[i]->file, e->args[i]->line,
+                             "معامل من نوع فراغ", "مرّر قيمة حقيقية للدالة");
             Type pt = f ? f->params[i].type : bi->params[i];
             const char *ptn = f ? f->params[i].type_name : NULL;
             if (!assignable_named(pt, ptn, at, e->args[i]->type_name))
@@ -182,8 +186,8 @@ static Type check_expr(Checker *c, Expr *e) {
     case EX_TERNARY: {
         Type ct = check_expr(c, e->left);
         if (ct != TY_BOOL)
-            tibyan_error(e->file, e->line, "شرط الثلاثي يجب أن يكون منطقيًا",
-                         "اكتب: شرط ? قيمة : قيمة_أخرى");
+            tibyan_error(e->file, e->line, "شرط الاختيار يجب أن يكون منطقيًا",
+                         "اكتب: قيمة إذا شرط وإلا قيمة_أخرى");
         Type a = check_expr(c, e->args[0]);
         Type b = check_expr(c, e->args[1]);
         if (a == b) { t = a; e->type_name = e->args[0]->type_name; }
@@ -237,9 +241,9 @@ static Type check_expr(Checker *c, Expr *e) {
     case EX_UNARY: {
         Type a = check_expr(c, e->left);
         if (strcmp(e->str, "!") == 0) {
-            if (a != TY_BOOL)
-                tibyan_error(e->file, e->line, "علامة ! تحتاج قيمة منطقية",
-                             "استخدم ! مع شرط منطقي فقط");
+            if (a != TY_BOOL && a != TY_ANY)
+                tibyan_error(e->file, e->line, "النفي يحتاج قيمة منطقية",
+                             "استخدم «ليس» مع شرط منطقي، أو «أي» يحمل منطقيًا فيُفحص وقت التشغيل");
             t = TY_BOOL;
         } else if (strcmp(e->str, "~") == 0) {
             if (a != TY_INT && a != TY_ANY)
@@ -258,7 +262,26 @@ static Type check_expr(Checker *c, Expr *e) {
         Type a = check_expr(c, e->left);
         Type b = check_expr(c, e->right);
         const char *op = e->str;
-        if (a == TY_ANY || b == TY_ANY) {
+        if (a == TY_VOID || b == TY_VOID)
+            tibyan_error(e->file, e->line, "عملية على قيمة من نوع فراغ",
+                         "استخدم قيمة حقيقية في طرفي العملية");
+        if ((strcmp(op, "&&") == 0 || strcmp(op, "||") == 0) &&
+            ((a != TY_BOOL && a != TY_ANY) || (b != TY_BOOL && b != TY_ANY)))
+            tibyan_error(e->file, e->line,
+                         "العمليات المنطقية تحتاج قيمًا منطقية",
+                         "استخدم «و» و«أو» بين شروط منطقية، أو «أي» يحمل منطقيًا فيُفحص وقت التشغيل");
+        if (strcmp(op, "في") == 0 || strcmp(op, "ليس_في") == 0) {
+            if (b != TY_LIST && b != TY_MAP && b != TY_STRING && b != TY_ANY)
+                tibyan_error(e->file, e->line, "«في» تحتاج قائمة أو قاموسًا أو نصًا",
+                             "اكتب مثال: س في [١، ٢] أو مفتاح في قاموس");
+            if (b == TY_MAP && a != TY_STRING && a != TY_ANY)
+                tibyan_error(e->file, e->line, "مفتاح القاموس يجب أن يكون نصًا",
+                             "اكتب المفتاح بين علامتي اقتباس");
+            if (b == TY_STRING && a != TY_STRING && a != TY_ANY)
+                tibyan_error(e->file, e->line, "البحث داخل نص يحتاج نصًا",
+                             "اكتب مثال: \"أ\" في \"أحمد\"");
+            t = TY_BOOL;
+        } else if (a == TY_ANY || b == TY_ANY) {
             if (strcmp(op, "&&") == 0 || strcmp(op, "||") == 0 ||
                 strcmp(op, "==") == 0 || strcmp(op, "!=") == 0 ||
                 strcmp(op, "<") == 0 || strcmp(op, "<=") == 0 ||
@@ -287,7 +310,7 @@ static Type check_expr(Checker *c, Expr *e) {
         } else if (strcmp(op, "&&") == 0 || strcmp(op, "||") == 0) {
             if (a != TY_BOOL || b != TY_BOOL)
                 tibyan_error(e->file, e->line, "العمليات المنطقية تحتاج قيمًا منطقية",
-                             "استخدم && و || بين شروط منطقية");
+                             "استخدم «و» و«أو» بين شروط منطقية");
             t = TY_BOOL;
         } else if (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0) {
             bool anum = a == TY_INT || a == TY_DOUBLE;
@@ -318,6 +341,93 @@ static Type check_expr(Checker *c, Expr *e) {
     }
     e->type = t;
     return t;
+}
+
+
+/* قيمة حالة ثابتة وقت الترجمة للمقارنة وكشف التكرار: عدد صحيح
+   (منه أصغر صحيح بسالب حرفي)، أو منطقي، أو نص حرفي. غير الثابت
+   لا يُكشف تكراره هنا وتقارنه سلسلة الشروط وقت التشغيل بترتيبه. */
+typedef struct {
+    bool known;
+    int kind; /* ٠ صحيح، ١ منطقي، ٢ نص */
+    int64_t i;
+    bool b;
+    const char *s;
+} CaseConst;
+static CaseConst case_const(Expr *e) {
+    CaseConst v = {false, 0, 0, false, NULL};
+    if (!e) return v;
+    if (e->kind == EX_INT) { v.known = true; v.kind = 0; v.i = e->ival; }
+    else if (e->kind == EX_BOOL) { v.known = true; v.kind = 1; v.b = e->bval; }
+    else if (e->kind == EX_STRING) { v.known = true; v.kind = 2; v.s = e->str; }
+    else if (e->kind == EX_UNARY && strcmp(e->str, "-") == 0 &&
+             e->left && e->left->kind == EX_INT &&
+             e->left->ival != INT64_MIN) {
+        v.known = true; v.kind = 0; v.i = -e->left->ival;
+    }
+    return v;
+}
+static bool case_const_equal(CaseConst a, CaseConst b) {
+    if (!a.known || !b.known || a.kind != b.kind) return false;
+    if (a.kind == 0) return a.i == b.i;
+    if (a.kind == 1) return a.b == b.b;
+    return strcmp(a.s, b.s) == 0;
+}
+
+/* هل تنتهي قائمة الجمل حتمًا بإرجاع (أو لا تنتهي أبدًا) فلا يسقط
+   التنفيذ من آخرها؟ تحليل محافظ: ما لا يثبت يُعدّ سقوطًا ممكنًا. */
+static bool stmts_always_return(Stmt *s);
+static bool stmt_has_own_break(Stmt *s) {
+    for (; s; s = s->next) {
+        if (s->kind == ST_BREAK) return true;
+        if (s->kind == ST_IF) {
+            if (stmt_has_own_break(s->then_body) ||
+                stmt_has_own_break(s->else_body)) return true;
+        } else if (s->kind == ST_BLOCK || s->kind == ST_TRY) {
+            if (stmt_has_own_break(s->then_body) ||
+                stmt_has_own_break(s->else_body)) return true;
+        }
+        /* كسر داخل حلقة/اختر متداخل يخصّ المتداخل لا هذه الحلقة */
+    }
+    return false;
+}
+static bool stmt_always_returns(Stmt *s) {
+    switch (s->kind) {
+    case ST_RETURN:
+        return true;
+    case ST_BLOCK:
+        return stmts_always_return(s->then_body);
+    case ST_IF:
+        return s->else_body &&
+               stmts_always_return(s->then_body) &&
+               stmts_always_return(s->else_body);
+    case ST_TRY:
+        return stmts_always_return(s->then_body) &&
+               stmts_always_return(s->else_body);
+    case ST_SWITCH: {
+        bool has_default = false;
+        if (!s->then_body) return false;
+        for (Stmt *cs = s->then_body; cs; cs = cs->next) {
+            if (!cs->expr) has_default = true;
+            if (!stmts_always_return(cs->then_body)) return false;
+        }
+        return has_default;
+    }
+    case ST_WHILE:
+        /* حلقة لا نهائية بلا كسر لا تسقط من آخرها أبدًا */
+        return s->expr && s->expr->kind == EX_BOOL && s->expr->bval &&
+               !stmt_has_own_break(s->then_body);
+    case ST_DOWHILE:
+        return s->expr && s->expr->kind == EX_BOOL && s->expr->bval &&
+               !stmt_has_own_break(s->then_body);
+    default:
+        return false;
+    }
+}
+static bool stmts_always_return(Stmt *s) {
+    for (; s; s = s->next)
+        if (stmt_always_returns(s)) return true;
+    return false;
 }
 
 static void check_stmts(Checker *c, Stmt *s);
@@ -362,10 +472,26 @@ static void check_stmts(Checker *c, Stmt *s) {
         }
         case ST_ASSIGN: {
             Var *v = lookup(c, s->name);
+            if (!v && s->maybe_decl) {
+                /* تعريف ضمني مثل بايثون: س = ٥ يعرّف س بنوع مستنتج،
+                   والإسناد التالي لنفس الاسم يغيّر القيمة لا يعرّف من جديد.
+                   الإسناد المركّب (+=) لاسم غير موجود يبقى خطأ. */
+                Type t = check_expr(c, s->expr);
+                if (t == TY_VOID)
+                    tibyan_error(s->file, s->line, "قيمة ابتدائية من نوع فراغ",
+                                 "ضع قيمة حقيقية");
+                s->kind = ST_VAR;
+                s->decl_type = t;
+                s->decl_type_name = s->expr->type_name;
+                check_type_exists(c, s->file, s->line, t, s->decl_type_name);
+                add_var(c, s->name, t, s->decl_type_name, false);
+                break;
+            }
             if (!v) {
                 char msg[256];
                 snprintf(msg, sizeof msg, "إسناد لمتغير غير معرّف: %s", s->name);
-                tibyan_error(s->file, s->line, msg, "عرّفه أولًا بـ «متغير»");
+                tibyan_error(s->file, s->line, msg,
+                             "عرّفه أولًا بإسناد بسيط: الاسم = قيمة");
             }
             if (v->is_const)
                 tibyan_error(s->file, s->line, "لا يمكن تغيير قيمة ثابت",
@@ -379,8 +505,7 @@ static void check_stmts(Checker *c, Stmt *s) {
         }
         case ST_PRINT:
         case ST_WRITE:
-            if (s->nargs == 0)
-                tibyan_error(s->file, s->line, "اطبع بلا قيمة", "اكتب قيمة داخل القوسين");
+            /* اطبع وحدها تطبع سطرًا فارغًا مثل print() في بايثون */
             for (size_t i = 0; i < s->nargs; i++) {
                 Type t = check_expr(c, s->args[i]);
                 if (t == TY_VOID)
@@ -393,7 +518,7 @@ static void check_stmts(Checker *c, Stmt *s) {
             Type t = check_expr(c, s->expr);
             if (t != TY_BOOL)
                 tibyan_error(s->file, s->line, "شرط «لو» يجب أن يكون منطقيًا",
-                             "اكتب شرطًا نتيجته صح أو خطأ، مثال: لو (س > 0)");
+                             "اكتب شرطًا نتيجته صح أو خطأ، مثال: لو س > ٠:");
             check_block_scoped(c, s->then_body);
             if (s->else_body) check_block_scoped(c, s->else_body);
             break;
@@ -442,6 +567,28 @@ static void check_stmts(Checker *c, Stmt *s) {
                     if (!assignable(t, ct))
                         tibyan_error(cs->file, cs->line, "نوع الحالة لا يناسب «اختر»",
                                      "طابق نوع كل حالة مع القيمة المختارة");
+                    CaseConst cv = case_const(cs->expr);
+                    for (Stmt *prev = s->then_body; prev != cs; prev = prev->next) {
+                        if (prev->expr &&
+                            case_const_equal(cv, case_const(prev->expr))) {
+                            char msg[512];
+                            if (cv.kind == 2)
+                                snprintf(msg, sizeof msg,
+                                         "حالة مكررة: \"%s\"", cv.s);
+                            else if (cv.kind == 1)
+                                snprintf(msg, sizeof msg, "حالة مكررة: %s",
+                                         cv.b ? "صح" : "خطأ");
+                            else {
+                                char num[64];
+                                tibyan_arabic_number((long long)cv.i,
+                                                     num, sizeof num);
+                                snprintf(msg, sizeof msg,
+                                         "حالة مكررة: %s", num);
+                            }
+                            tibyan_error(cs->file, cs->line, msg,
+                                         "احذف الحالة المكررة أو غيّر قيمتها");
+                        }
+                    }
                 } else {
                     if (seen_default)
                         tibyan_error(cs->file, cs->line, "«افتراضي» مكررة",
@@ -496,6 +643,8 @@ static void check_stmts(Checker *c, Stmt *s) {
                 if (s->expr)
                     tibyan_error(s->file, s->line, "هذه الدالة من نوع فراغ ولا تُرجع قيمة",
                                  "احذف القيمة بعد «أرجع» أو غيّر نوع إرجاع الدالة");
+            } else if (!s->expr && c->ret == TY_ANY) {
+                /* أرجع وحدها في دالة بلا نوع معلن: ترجع «عدم» مثل بايثون */
             } else {
                 if (!s->expr)
                     tibyan_error(s->file, s->line, "الدالة يجب أن تُرجع قيمة",
@@ -519,7 +668,7 @@ static void check_stmts(Checker *c, Stmt *s) {
                 Type e2 = check_expr(c, s->args[0]);
                 if ((t != TY_INT && t != TY_ANY) || (e2 != TY_INT && e2 != TY_ANY))
                     tibyan_error(s->file, s->line, "مدى «لكل» يحتاج عددين صحيحين",
-                                 "اكتب مثال: لكل ع في 1..5 { ... }");
+                                 "اكتب مثال: لكل ع في ١..٥:");
                 if (s->nargs > 1) {
                     Type st = check_expr(c, s->args[1]);
                     if (st != TY_INT && st != TY_ANY)
@@ -528,7 +677,7 @@ static void check_stmts(Checker *c, Stmt *s) {
                 }
             } else if (t != TY_LIST && t != TY_MAP && t != TY_ANY) {
                 tibyan_error(s->file, s->line, "«لكل» تحتاج قائمة أو مدى",
-                             "اكتب مثال: لكل س في قائمة { ... }");
+                             "اكتب مثال: لكل س في قائمة:");
             }
             Var *saved = c->vars;
             c->depth++;
@@ -572,6 +721,7 @@ static void add_globals(Checker *c) {
         add_var(c, g->name, g->decl_type, g->decl_type_name, true);
 }
 void typecheck_program(Program *prog) {
+    tibyan_reject_legacy_syntax();
     /* ثوابت عامة: فحص قيمها أولًا (قد تعتمد على ثوابت سابقة) */
     {
         Checker gc = {prog, NULL, TY_VOID, NULL, NULL, 0, 0, 0};
@@ -632,6 +782,16 @@ void typecheck_program(Program *prog) {
                     f->params[i].type_name, false);
         }
         check_stmts(&c, f->body);
+        if (f->ret != TY_VOID && f->ret != TY_ANY &&
+            !stmts_always_return(f->body)) {
+            char msg[512];
+            snprintf(msg, sizeof msg,
+                     "الدالة %s يجب أن تُرجع قيمة من نوع %s على كل مسار، "
+                     "لكنها قد تنتهي دون «أرجع»",
+                     f->name, type_name_ar(f->ret));
+            tibyan_error(f->file, f->line, msg,
+                         "أضف «أرجع قيمة» في نهاية الدالة أو في كل فرع من فروعها");
+        }
     }
     Checker main_c = {prog, NULL, TY_VOID, NULL, NULL, 0, 0, 0};
     add_globals(&main_c);

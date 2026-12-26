@@ -15,7 +15,8 @@ typedef enum {
     TK_AMP, TK_PIPE, TK_TILDE, TK_QUESTION, TK_DOT, TK_INTERP_STRING,
     TK_PLUS, TK_MINUS, TK_STAR, TK_SLASH, TK_CARET,
     TK_EQ, TK_NE, TK_LT, TK_LE, TK_GT, TK_GE,
-    TK_AND, TK_OR, TK_NOT
+    TK_AND, TK_OR, TK_NOT,
+    TK_NEWLINE, TK_INDENT, TK_DEDENT, TK_PASS, TK_IF_EXPR
 } TokenKind;
 
 typedef struct {
@@ -24,6 +25,7 @@ typedef struct {
     int line;
     char *text;     /* identifier / string value */
     int64_t ival;
+    bool int_min_mag; /* المقدار ٢^٦٣ وحده: يصحّ فقط بعد سالب أحادي فيصير أصغر صحيح */
     double dval;
     Type type;      /* for TK_TYPE */
 } Token;
@@ -34,6 +36,13 @@ typedef struct {
 } TokenList;
 
 TokenList lex_source(const char *file, const char *src);
+/* الصيغة القديمة (كتل أقواس، ->، &&، $...): المحلّل يقبلها شكلًا حتى
+   يستطيع fmt --from-braces تحويل ملف قديم، لكنه يسجّل أول استعمال،
+   وtibyan_reject_legacy_syntax (في parser.c) ترفضها قبل فحص الأنواع
+   في مسارات run/build/check. أدوات الترحيل تستطيع تصفير السجل. */
+void tibyan_legacy_record(const char *file, int line, const char *what);
+void tibyan_legacy_reset(void);
+bool tibyan_legacy_used(const char **file, int *line, const char **what);
 const char *token_kind_ar(TokenKind k);
 
 #endif

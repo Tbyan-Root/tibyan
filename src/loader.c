@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 char *read_entire_file(const char *path, const char *err_file, int err_line) {
     FILE *f = fopen(path, "rb");
@@ -64,6 +65,115 @@ static char *module_path(const char *from_file, const char *module) {
     return out;
 }
 
+static bool file_exists(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && !S_ISDIR(st.st_mode);
+}
+static char *join3(const char *a, const char *b, const char *c) {
+    size_t na = strlen(a), nb = strlen(b), nc = strlen(c);
+    char *out = tibyan_xmalloc(na + nb + nc + 3);
+    memcpy(out, a, na);
+    size_t w = na;
+    if (w && out[w - 1] != '/') out[w++] = '/';
+    memcpy(out + w, b, nb); w += nb;
+    out[w++] = '/';
+    memcpy(out + w, c, nc + 1);
+    return out;
+}
+/* استيراد بالاسم المجرد: استورد "حسابيات" (أو اجلب) بعد فشل المسار
+   النسبي والمكتبات القياسية (لها الأولوية في load_rec) يبحث عن
+   <جذر المشروع>/مكتبات/<الاسم>/<الاسم>.tbn حيث جذر المشروع أقرب
+   مجلد أبوي لملف الاستيراد فيه تبيان.حزمة، ثم أي مجلد أبوي فيه
+   مكتبات/<الاسم>/، ثم مكتبات/ بجانب مجلد العمل الحالي. ويدعم أيضًا
+   "حسابيات/فرعي" -> مكتبات/حسابيات/فرعي.tbn تحت جذر المشروع.
+   يعيد NULL إن لم يوجد، فيبقى خطأ الملف المفقود الأصلي. */
+static char *package_module_path(const char *from_file, const char *module) {
+    if (!module[0] || module[0] == '/' || module[0] == '\\' ||
+        strncmp(module, "./", 2) == 0 || strncmp(module, "../", 3) == 0 ||
+        strchr(module, ':'))
+        return NULL;
+    bool has_ext = strstr(module, ".tbn") != NULL;
+    /* مرشحا الاسم المجرد ومسار الحزمة الفرعي */
+    char *bare = NULL, *sub = NULL;
+    if (!strchr(module, '/') && !strchr(module, '\\')) {
+        size_t n = strlen(module);
+        bare = tibyan_xmalloc(n + n + 16);
+        memcpy(bare, module, n);
+        bare[n] = '/';
+        memcpy(bare + n + 1, module, n);
+        memcpy(bare + n + 1 + n, has_ext ? "" : ".tbn", has_ext ? 1 : 5);
+    }
+    {
+        size_t n = strlen(module);
+        sub = tibyan_xmalloc(n + 6);
+        memcpy(sub, module, n);
+        memcpy(sub + n, has_ext ? "" : ".tbn", has_ext ? 1 : 5);
+    }
+    /* مجلد ملف الاستيراد (أو "." إن كان اسمًا مجردًا) */
+    const char *slash = strrchr(from_file, '/');
+    const char *bslash = strrchr(from_file, '\\');
+    if (bslash > slash) slash = bslash;
+    char *dir = slash ? tibyan_xstrndup(from_file, (size_t)(slash - from_file))
+                      : tibyan_xstrdup(".");
+    if (!dir[0]) { tibyan_xfree(dir); dir = tibyan_xstrdup("/"); }
+    char *found = NULL;
+    for (int pass = 0; pass < 2 && !found; pass++) {
+        char *cur = tibyan_xstrdup(dir);
+        for (;;) {
+            bool is_root = false;
+            if (pass == 0) {
+                char *man = join3(cur, ".", "تبيان.حزمة");
+                /* join3 بـ "." يعطي cur/./تبيان.حزمة وهو صحيح */
+                is_root = file_exists(man);
+                tibyan_xfree(man);
+            }
+            if (pass == 1 || is_root) {
+                if (bare) {
+                    char *cand = join3(cur, "مكتبات", bare);
+                    if (file_exists(cand)) { found = cand; break; }
+                    tibyan_xfree(cand);
+                }
+                char *cand = join3(cur, "مكتبات", sub);
+                if (file_exists(cand)) { found = cand; break; }
+                tibyan_xfree(cand);
+                if (is_root) break; /* جذر المشروع حدّ البحث في المرور الأول */
+            }
+            char *s1 = strrchr(cur, '/');
+            char *s2 = strrchr(cur, '\\');
+            char *s = s1 > s2 ? s1 : s2;
+            if (!s) {
+                if (strcmp(cur, ".") != 0) {
+                    tibyan_xfree(cur);
+                    cur = tibyan_xstrdup(".");
+                    continue;
+                }
+                break;
+            }
+            if (s == cur) {
+                if (cur[1] == 0) break;
+                cur[1] = 0;
+            } else *s = 0;
+        }
+        tibyan_xfree(cur);
+    }
+    if (!found) { /* مجلد العمل الحالي */
+        if (bare) {
+            char *cand = join3(".", "مكتبات", bare);
+            if (file_exists(cand)) found = cand;
+            else tibyan_xfree(cand);
+        }
+        if (!found) {
+            char *cand = join3(".", "مكتبات", sub);
+            if (file_exists(cand)) found = cand;
+            else tibyan_xfree(cand);
+        }
+    }
+    tibyan_xfree(dir);
+    tibyan_xfree(bare);
+    tibyan_xfree(sub);
+    return found;
+}
+
 static void merge_into(Program *dst, Program *src) {
     if (src->funcs) {
         Func **t = &dst->funcs;
@@ -105,6 +215,7 @@ static void merge_into(Program *dst, Program *src) {
 }
 
 static Program *load_rec(const char *path, StrNode **stack, StrNode **done,
+                         StrNode **libs_done,
                          const char *err_file, int err_line) {
     char *canon = canonical(path);
     if (list_contains(*stack, canon)) {
@@ -126,9 +237,9 @@ static Program *load_rec(const char *path, StrNode **stack, StrNode **done,
     memset(merged, 0, sizeof *merged);
     for (Import *im = prog->imports; im; im = im->next) {
         if (tibyan_is_stdlib(im->module)) {
-            bool seen = false;
-            for (size_t i = 0; i < merged->nlibs; i++)
-                if (strcmp(merged->libs[i], im->module) == 0) seen = true;
+            /* إزالة تكرار عالمية: مكتبة قياسية تُحقن مرة واحدة في
+               البرنامج كله مهما تعددت الملفات المستوردة لها */
+            bool seen = list_contains(*libs_done, im->module);
             if (!seen) {
                 if (merged->nlibs == merged->caplibs) {
                     merged->caplibs = merged->caplibs ? merged->caplibs * 2 : 8;
@@ -136,6 +247,7 @@ static Program *load_rec(const char *path, StrNode **stack, StrNode **done,
                                                    merged->caplibs * sizeof(char *));
                 }
                 merged->libs[merged->nlibs++] = tibyan_xstrdup(im->module);
+                list_push(libs_done, tibyan_xstrdup(im->module));
                 /* دوال مكتوبة بتبيان نفسها تُدمج عند الاستيراد */
                 for (int li = 0; TIBYAN_LIB_SRCS[li].lib; li++) {
                     if (strcmp(TIBYAN_LIB_SRCS[li].lib, im->module) == 0) {
@@ -150,7 +262,11 @@ static Program *load_rec(const char *path, StrNode **stack, StrNode **done,
             continue;
         }
         char *mp = module_path(path, im->module);
-        Program *sub = load_rec(mp, stack, done, im->file, im->line);
+        if (!file_exists(mp)) {
+            char *pkg = package_module_path(path, im->module);
+            if (pkg) { tibyan_xfree(mp); mp = pkg; }
+        }
+        Program *sub = load_rec(mp, stack, done, libs_done, im->file, im->line);
         merge_into(merged, sub);
     }
     /* pop stack */
@@ -162,6 +278,6 @@ static Program *load_rec(const char *path, StrNode **stack, StrNode **done,
 }
 
 Program *load_program(const char *path) {
-    StrNode *stack = NULL, *done = NULL;
-    return load_rec(path, &stack, &done, path, 1);
+    StrNode *stack = NULL, *done = NULL, *libs_done = NULL;
+    return load_rec(path, &stack, &done, &libs_done, path, 1);
 }

@@ -57,6 +57,7 @@ struct Stmt {
     Type decl_type;
     char *decl_type_name;
     bool is_const;
+    bool maybe_decl;   /* إسناد بسيط: تعريف ضمني إن لم يوجد الاسم (سهولة بايثون) */
     Expr *expr;         /* init / value / condition / return / print args in args */
     Expr **args;        /* print arguments */
     size_t nargs, capargs;

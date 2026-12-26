@@ -1,6 +1,7 @@
 #include "codegen.h"
 #include "stdlib.h"
 #include "typecheck.h"
+#include "parser.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -235,9 +236,6 @@ static void gen_expr_owned_named(Expr *e, Type want, const char *tn) {
     }
     gen_expr_as(e, want);
 }
-static void gen_expr_owned(Expr *e, Type want) {
-    gen_expr_owned_named(e, want, e->type_name);
-}
 
 static void gen_string_literal(const char *s) {
     fputc('"', O);
@@ -245,24 +243,101 @@ static void gen_string_literal(const char *s) {
         if (*p == '"' || *p == '\\') fprintf(O, "\\%c", *p);
         else if (*p == '\n') fputs("\\n", O);
         else if (*p == '\t') fputs("\\t", O);
+        else if (*p == '\r') fputs("\\r", O);
+        else if (*p < 0x20) fprintf(O, "\\%03o", *p);
         else fputc(*p, O);
     }
     fputc('"', O);
 }
 
-static void gen_call_args(Expr *e, const Type *ptypes, bool callee_owns) {
-    for (size_t i = 0; i < e->nargs; i++) {
-        if (i) fputs(", ", O);
-        /* ARC params take ownership: retain borrowed, transfer owned */
-        if (callee_owns && needs_release(ptypes[i]))
-            gen_expr_owned(e->args[i], ptypes[i]);
-        else gen_expr_as(e->args[i], ptypes[i]);
-    }
+/* تحويل قيمة مؤقتة مسماة إلى نوع مطلوب، كـgen_expr_as لكن من متغير
+   مؤقت قُيّم فعلًا فلا يتكرر تقييمه */
+static void gen_temp_as(const char *name, Expr *e, Type want) {
+    if (want == TY_ANY && e->type == TY_STRUCT) {
+        StructDecl *sd = find_struct_cg(e->type_name);
+        int id = tmp_counter++;
+        char *ct = c_type_named(TY_STRUCT, e->type_name);
+        fprintf(O, "tbn_val_map(({ TbnMap *__m%d = tbn_map_new(); %s __sv%d = %s;",
+                id, ct, id, name);
+        tibyan_xfree(ct);
+        if (sd) for (size_t i = 0; i < sd->nfields; i++) {
+            char *fm = mangle_name(sd->fields[i].name);
+            fprintf(O, " { TbnString *__k = tbn_str_new(");
+            gen_string_literal(sd->fields[i].name);
+            fprintf(O, "); tbn_map_set(__m%d, __k, ", id);
+            const char *fn = sd->fields[i].type == TY_INT ? "tbn_val_int" :
+                             sd->fields[i].type == TY_DOUBLE ? "tbn_val_double" :
+                             sd->fields[i].type == TY_BOOL ? "tbn_val_bool" :
+                             sd->fields[i].type == TY_STRING ? "tbn_val_str" :
+                             sd->fields[i].type == TY_MAP ? "tbn_val_map" :
+                             sd->fields[i].type == TY_ANY ? "" : "tbn_val_list";
+            if (fn[0]) fprintf(O, "%s(__sv%d.%s)", fn, id, fm);
+            else fprintf(O, "__sv%d.%s", id, fm);
+            fputs("); tbn_str_release(__k); }", O);
+            tibyan_xfree(fm);
+        }
+        fprintf(O, " __m%d; }))", id);
+    } else if (want == TY_ANY && e->type != TY_ANY) {
+        const char *fn = e->type == TY_INT ? "tbn_val_int" :
+                         e->type == TY_DOUBLE ? "tbn_val_double" :
+                         e->type == TY_BOOL ? "tbn_val_bool" :
+                         e->type == TY_STRING ? "tbn_val_str" :
+                         e->type == TY_MAP ? "tbn_val_map" : "tbn_val_list";
+        fprintf(O, "%s(%s)", fn, name);
+    } else if (e->type == TY_ANY && want != TY_ANY) {
+        const char *fn = want == TY_INT ? "tbn_unbox_int" :
+                         want == TY_DOUBLE ? "tbn_unbox_double" :
+                         want == TY_BOOL ? "tbn_unbox_bool" :
+                         want == TY_STRING ? "tbn_unbox_str" :
+                         want == TY_MAP ? "tbn_unbox_map" : "tbn_unbox_list";
+        fprintf(O, "%s(%s)", fn, name);
+    } else if (want == TY_DOUBLE && e->type == TY_INT) {
+        fprintf(O, "((double)(%s))", name);
+    } else fputs(name, O);
 }
+
+/* ترتيب التقييم من اليسار إلى اليمين (المواصفة ٥٫١): ترتيب معاملات
+   نداء C وطرفي عامله غير محدد، فنقيّم كل تعبير فرعي في مؤقت مسمى
+   بجملة متتابعة داخل تعبير GNU مركّب، ثم نركّب الناتج من المؤقتات.
+   mode: ٠ تحويل عادي، ١ ملكية منقولة، ٢ معاملات نداء.
+   wants/tnames NULL تعني نوع كل تعبير نفسه. يرجع رقم المؤقتات. */
+static int gen_seq_begin(Expr **exprs, size_t n, const Type *wants,
+                         const char *const *tnames, int mode,
+                         bool callee_owns) {
+    int id = tmp_counter++;
+    fputs("({ ", O);
+    for (size_t i = 0; i < n; i++) {
+        if (!exprs[i]) continue;
+        Type want = wants ? wants[i] : exprs[i]->type;
+        const char *tn = tnames ? tnames[i] : exprs[i]->type_name;
+        char *ct = c_type_named(want, tn);
+        fprintf(O, "%s __seq%d_%zu = ", ct, id, i);
+        tibyan_xfree(ct);
+        if (mode == 1 ||
+            (mode == 2 && callee_owns && needs_release(want)))
+            gen_expr_owned_named(exprs[i], want, tn);
+        else
+            gen_expr_as(exprs[i], want);
+        fprintf(O, "; (void)__seq%d_%zu; ", id, i);
+    }
+    return id;
+}
+static void gen_seq_temp(int id, size_t i) {
+    fprintf(O, "__seq%d_%zu", id, i);
+}
+static void gen_seq_temp_as(int id, size_t i, Expr *e, Type want) {
+    char name[64];
+    snprintf(name, sizeof name, "__seq%d_%zu", id, i);
+    gen_temp_as(name, e, want);
+}
+static void gen_seq_end(void) { fputs("; })", O); }
 
 static void gen_expr(Expr *e) {
     switch (e->kind) {
-    case EX_INT: fprintf(O, "INT64_C(%lld)", (long long)e->ival); break;
+    case EX_INT:
+        if (e->ival == INT64_MIN) fputs("INT64_MIN", O);
+        else fprintf(O, "INT64_C(%lld)", (long long)e->ival);
+        break;
     case EX_DOUBLE: fprintf(O, "%.17g", e->dval); break;
     case EX_BOOL: fputs(e->bval ? "true" : "false", O); break;
     case EX_STRING:
@@ -275,16 +350,28 @@ static void gen_expr(Expr *e) {
         fputs("tbn_val_null()", O);
         break;
     case EX_MAP: {
+        if (e->nargs == 0) {
+            fputs("tbn_pool_adopt_m(tbn_map_new())", O);
+            break;
+        }
+        Type *wants = tibyan_xmalloc(e->nargs * sizeof(Type));
+        for (size_t i = 0; i < e->nargs; i++)
+            wants[i] = i % 2 == 0 ? TY_STRING : TY_ANY;
+        fputs("tbn_pool_adopt_m(", O);
+        int seq = gen_seq_begin(e->args, e->nargs, wants, NULL, 0, false);
+        tibyan_xfree(wants);
         int id = tmp_counter++;
-        fprintf(O, "tbn_pool_adopt_m(({ TbnMap *__m%d = tbn_map_new();", id);
+        fprintf(O, "({ TbnMap *__m%d = tbn_map_new();", id);
         for (size_t i = 0; i < e->nargs; i += 2) {
             fprintf(O, " tbn_map_set(__m%d, ", id);
-            gen_expr_as(e->args[i], TY_STRING);
+            gen_seq_temp(seq, i);
             fputs(", ", O);
-            gen_expr_as(e->args[i+1], TY_ANY);
+            gen_seq_temp(seq, i + 1);
             fputs(");", O);
         }
-        fprintf(O, " __m%d; }))", id);
+        fprintf(O, " __m%d; })", id);
+        gen_seq_end();
+        fputc(')', O);
         break;
     }
     case EX_FIELD: {
@@ -319,52 +406,89 @@ static void gen_expr(Expr *e) {
         }
         fputc(')', O);
         break;
-    case EX_SLICE:
-        fputs("tbn_pool_adopt_l(tbn_list_slice(", O);
+    case EX_SLICE: {
+        Expr *parts[3] = {e->left, e->args[0], e->args[1]};
+        Type wants[3] = {e->left->type, TY_INT, TY_INT};
+        const char *tnames[3] = {e->left->type_name, NULL, NULL};
+        fputs("tbn_pool_adopt_l(", O);
+        int seq = gen_seq_begin(parts, 3, wants, tnames, 0, false);
+        fputs("tbn_list_slice(", O);
         if (e->left->type == TY_ANY) {
-            fputs("tbn_unbox_list(", O); gen_expr(e->left); fputc(')', O);
-        } else gen_expr(e->left);
+            fputs("tbn_unbox_list(", O); gen_seq_temp(seq, 0); fputc(')', O);
+        } else gen_seq_temp(seq, 0);
         fputs(", ", O);
-        if (e->args[0]) gen_expr_as(e->args[0], TY_INT); else fputs("0", O);
+        if (e->args[0]) gen_seq_temp(seq, 1); else fputs("0", O);
         fputs(", ", O);
-        if (e->args[1]) gen_expr_as(e->args[1], TY_INT);
+        if (e->args[1]) gen_seq_temp(seq, 2);
         else fputs("INT64_MAX", O);
-        fputs("))", O);
+        fputc(')', O);
+        gen_seq_end();
+        fputc(')', O);
         break;
-    case EX_LIST:
-        fprintf(O, "tbn_pool_adopt_l(tbn_list_of(INT64_C(%zu)", e->nargs);
+    }
+    case EX_LIST: {
+        if (e->nargs == 0) {
+            fputs("tbn_pool_adopt_l(tbn_list_of(INT64_C(0)))", O);
+            break;
+        }
+        Type *wants = tibyan_xmalloc(e->nargs * sizeof(Type));
+        for (size_t i = 0; i < e->nargs; i++) wants[i] = TY_ANY;
+        fputs("tbn_pool_adopt_l(", O);
+        int seq = gen_seq_begin(e->args, e->nargs, wants, NULL, 0, false);
+        tibyan_xfree(wants);
+        fprintf(O, "tbn_list_of(INT64_C(%zu)", e->nargs);
         for (size_t i = 0; i < e->nargs; i++) {
             fputs(", ", O);
-            gen_expr_as(e->args[i], TY_ANY);
+            gen_seq_temp(seq, i);
         }
-        fputs("))", O);
+        fputc(')', O);
+        gen_seq_end();
+        fputc(')', O);
         break;
-    case EX_INDEX:
+    }
+    case EX_INDEX: {
+        Expr *parts[2] = {e->left, e->right};
+        int seq = gen_seq_begin(parts, 2, NULL, NULL, 0, false);
         if (e->left->type == TY_MAP) {
             fputs("tbn_pool_adopt_v(tbn_map_get(", O);
-            gen_expr(e->left); fputs(", ", O); gen_expr_as(e->right, TY_STRING);
+            gen_seq_temp(seq, 0); fputs(", ", O);
+            gen_seq_temp_as(seq, 1, e->right, TY_STRING);
             fputs("))", O);
         } else if (e->left->type == TY_ANY && e->right->type == TY_STRING) {
             fputs("tbn_pool_adopt_v(tbn_map_get(tbn_unbox_map(", O);
-            gen_expr(e->left); fputs("), ", O); gen_expr(e->right);
+            gen_seq_temp(seq, 0); fputs("), ", O); gen_seq_temp(seq, 1);
             fputs("))", O);
         } else if (e->left->type == TY_STRING) {
             fputs("tbn_pool_adopt_s(tbn_str_char_at(", O);
-            gen_expr(e->left); fputs(", ", O); gen_expr_as(e->right, TY_INT);
+            gen_seq_temp(seq, 0); fputs(", ", O);
+            gen_seq_temp_as(seq, 1, e->right, TY_INT);
             fputs("))", O);
         } else if (e->left->type == TY_ANY) {
             fputs("tbn_pool_adopt_v(tbn_list_get(tbn_unbox_list(", O);
-            gen_expr(e->left); fputs("), ", O); gen_expr_as(e->right, TY_INT);
+            gen_seq_temp(seq, 0); fputs("), ", O);
+            gen_seq_temp_as(seq, 1, e->right, TY_INT);
             fputs("))", O);
         } else {
             fputs("tbn_pool_adopt_v(tbn_list_get(", O);
-            gen_expr(e->left); fputs(", ", O); gen_expr_as(e->right, TY_INT);
+            gen_seq_temp(seq, 0); fputs(", ", O);
+            gen_seq_temp_as(seq, 1, e->right, TY_INT);
             fputs("))", O);
         }
+        gen_seq_end();
         break;
+    }
     case EX_CALL: {
         StructDecl *sd = find_struct_cg(e->str);
         if (sd) {
+            Type *wants = tibyan_xmalloc((e->nargs ? e->nargs : 1) * sizeof(Type));
+            const char **tnames =
+                tibyan_xmalloc((e->nargs ? e->nargs : 1) * sizeof(char *));
+            for (size_t i = 0; i < e->nargs; i++) {
+                wants[i] = sd->fields[i].type;
+                tnames[i] = sd->fields[i].type_name;
+            }
+            int seq = gen_seq_begin(e->args, e->nargs, wants, tnames, 1, false);
+            tibyan_xfree(wants); tibyan_xfree(tnames);
             char *sm = mangle_name(sd->name);
             fprintf(O, "((struct %s){", sm);
             tibyan_xfree(sm);
@@ -373,34 +497,41 @@ static void gen_expr(Expr *e) {
                 char *fm = mangle_name(sd->fields[i].name);
                 fprintf(O, ".%s = ", fm);
                 tibyan_xfree(fm);
-                gen_expr_owned_named(e->args[i], sd->fields[i].type,
-                                     sd->fields[i].type_name);
+                gen_seq_temp(seq, i);
             }
             fputs("})", O);
+            gen_seq_end();
             break;
         }
         Func *f = find_func(G, e->str);
         const Builtin *bi = f ? NULL : tibyan_find_builtin(G, e->str);
-        Type ptypes[64];
         size_t np = f ? f->nparams : (size_t)bi->nparams;
-        for (size_t i = 0; i < np && i < 64; i++)
+        Type *ptypes = tibyan_xmalloc((np ? np : 1) * sizeof(Type));
+        const char **ptnames = tibyan_xmalloc((np ? np : 1) * sizeof(char *));
+        for (size_t i = 0; i < np; i++) {
             ptypes[i] = f ? f->params[i].type : bi->params[i];
+            ptnames[i] = f ? f->params[i].type_name : NULL;
+        }
         if (is_arc(e->type)) {
             const char *adopt = e->type == TY_STRING ? "tbn_pool_adopt_s" :
                                 e->type == TY_LIST ? "tbn_pool_adopt_l" :
                                 e->type == TY_MAP ? "tbn_pool_adopt_m" : "tbn_pool_adopt_v";
             fprintf(O, "%s(", adopt);
         }
+        int seq = gen_seq_begin(e->args, e->nargs, ptypes, ptnames, 2, f != NULL);
+        tibyan_xfree(ptypes); tibyan_xfree(ptnames);
         if (bi) {
             fprintf(O, "%s(", bi->csym);
-            gen_call_args(e, ptypes, false);
-            fputc(')', O);
         } else {
             char *m = mangle_name(e->str);
             fprintf(O, "%s(", m); tibyan_xfree(m);
-            gen_call_args(e, ptypes, true);
-            fputc(')', O);
         }
+        for (size_t i = 0; i < e->nargs; i++) {
+            if (i) fputs(", ", O);
+            gen_seq_temp(seq, i);
+        }
+        fputc(')', O);
+        gen_seq_end();
         if (is_arc(e->type)) fputc(')', O);
         break;
     }
@@ -420,87 +551,118 @@ static void gen_expr(Expr *e) {
         break;
     case EX_BINARY: {
         const char *op = e->str;
+        if (strcmp(op, "&&") == 0 || strcmp(op, "||") == 0) {
+            /* قصر دائرة وفحص «أي» وقت التشغيل: gen_expr_as إلى منطقي
+               يفكّ «أي» بـtbn_unbox_bool، و&& في C لا يقيّم الأيمن
+               إلا عند الحاجة، فيبقى الترتيب يسارًا ليمين */
+            fputc('(', O);
+            gen_expr_as(e->left, TY_BOOL);
+            fprintf(O, " %s ", op);
+            gen_expr_as(e->right, TY_BOOL);
+            fputc(')', O);
+            break;
+        }
+        Expr *parts[2] = {e->left, e->right};
+        int seq = gen_seq_begin(parts, 2, NULL, NULL, 0, false);
         bool any = e->left->type == TY_ANY || e->right->type == TY_ANY;
         bool cmp = strcmp(op, "==") == 0 || strcmp(op, "!=") == 0 ||
                    strcmp(op, "<") == 0 || strcmp(op, "<=") == 0 ||
                    strcmp(op, ">") == 0 || strcmp(op, ">=") == 0;
-        if (any && cmp) {
-            fprintf(O, "tbn_val_compare(");
-            gen_expr_as(e->left, TY_ANY);
-            fprintf(O, ", ");
-            gen_expr_as(e->right, TY_ANY);
+        if (strcmp(op, "في") == 0 || strcmp(op, "ليس_في") == 0) {
+            if (strcmp(op, "ليس_في") == 0) fputs("(!", O);
+            fputs("tbn_contains(", O);
+            gen_seq_temp_as(seq, 0, e->left, TY_ANY);
+            fputs(", ", O);
+            gen_seq_temp_as(seq, 1, e->right, TY_ANY);
+            fputc(')', O);
+            if (strcmp(op, "ليس_في") == 0) fputc(')', O);
+        } else if (any && cmp) {
+            fputs("tbn_val_compare(", O);
+            gen_seq_temp_as(seq, 0, e->left, TY_ANY);
+            fputs(", ", O);
+            gen_seq_temp_as(seq, 1, e->right, TY_ANY);
             fprintf(O, ", \"%s\")", op);
-        } else if (any && strcmp(op, "&&") != 0 && strcmp(op, "||") != 0) {
-            fprintf(O, "tbn_pool_adopt_v(tbn_val_binary(");
-            gen_expr_as(e->left, TY_ANY);
-            fprintf(O, ", ");
-            gen_expr_as(e->right, TY_ANY);
+        } else if (any) {
+            fputs("tbn_pool_adopt_v(tbn_val_binary(", O);
+            gen_seq_temp_as(seq, 0, e->left, TY_ANY);
+            fputs(", ", O);
+            gen_seq_temp_as(seq, 1, e->right, TY_ANY);
             fprintf(O, ", \"%s\"))", op);
         } else if (e->type == TY_STRING) { /* concat */
             fputs("tbn_pool_adopt_s(tbn_str_concat(", O);
-            gen_expr(e->left); fputs(", ", O); gen_expr(e->right);
+            gen_seq_temp(seq, 0); fputs(", ", O); gen_seq_temp(seq, 1);
             fputs("))", O);
         } else if (e->left->type == TY_STRING && cmp) {
-            fprintf(O, "(strcmp(");
-            gen_expr(e->left); fputs("->data, ", O); gen_expr(e->right);
+            fputs("(strcmp(", O);
+            gen_seq_temp(seq, 0); fputs("->data, ", O); gen_seq_temp(seq, 1);
             fprintf(O, "->data) %s 0)", op);
         } else if ((e->left->type == TY_LIST || e->left->type == TY_MAP) && cmp) {
             fputs("tbn_val_compare(", O);
-            gen_expr_as(e->left, TY_ANY);
+            gen_seq_temp_as(seq, 0, e->left, TY_ANY);
             fputs(", ", O);
-            gen_expr_as(e->right, TY_ANY);
+            gen_seq_temp_as(seq, 1, e->right, TY_ANY);
             fprintf(O, ", \"%s\")", op);
         } else if (strcmp(op, "%") == 0) {
-            fputs("(({ int64_t __a = ", O); gen_expr(e->left);
-            fputs("; int64_t __b = ", O); gen_expr(e->right);
+            fputs("(({ int64_t __a = ", O); gen_seq_temp(seq, 0);
+            fputs("; int64_t __b = ", O); gen_seq_temp(seq, 1);
             fputs("; if (__b == 0) tbn_runtime_error(\"باقي القسمة على صفر\", \"تأكد أن المقسوم عليه في % لا يساوي صفرًا\"); (__a == INT64_MIN && __b == -1) ? 0 : __a % __b; }))", O);
         } else if (strcmp(op, "<<") == 0 || strcmp(op, ">>") == 0) {
             fputs(strcmp(op, "<<") == 0 ? "tbn_shl_i(" : "tbn_shr_i(", O);
-            gen_expr(e->left); fputs(", ", O); gen_expr(e->right); fputc(')', O);
+            gen_seq_temp(seq, 0); fputs(", ", O); gen_seq_temp(seq, 1);
+            fputc(')', O);
         } else if (strcmp(op, "&") == 0 || strcmp(op, "|") == 0) {
-            fputc('(', O); gen_expr(e->left);
-            fprintf(O, " %s ", op); gen_expr(e->right);
+            fputc('(', O); gen_seq_temp(seq, 0);
+            fprintf(O, " %s ", op); gen_seq_temp(seq, 1);
             fputc(')', O);
         } else if (strcmp(op, "^") == 0) {
             if (e->type == TY_INT) {
-                fputs("tbn_pow_i(", O); gen_expr(e->left); fputs(", ", O);
-                gen_expr(e->right); fputc(')', O);
+                fputs("tbn_pow_i(", O); gen_seq_temp(seq, 0); fputs(", ", O);
+                gen_seq_temp(seq, 1); fputc(')', O);
             } else {
-                fputs("tbn_pow_d(", O); gen_expr_as(e->left, TY_DOUBLE);
-                fputs(", ", O); gen_expr_as(e->right, TY_DOUBLE); fputc(')', O);
+                fputs("tbn_pow_d(", O);
+                gen_seq_temp_as(seq, 0, e->left, TY_DOUBLE);
+                fputs(", ", O);
+                gen_seq_temp_as(seq, 1, e->right, TY_DOUBLE);
+                fputc(')', O);
             }
         } else if (strcmp(op, "/") == 0) {
             bool dbl = e->left->type == TY_DOUBLE || e->right->type == TY_DOUBLE;
             if (dbl) {
-                fputs("tbn_div_d(", O); gen_expr_as(e->left, TY_DOUBLE);
-                fputs(", ", O); gen_expr_as(e->right, TY_DOUBLE); fputc(')', O);
+                fputs("tbn_div_d(", O);
+                gen_seq_temp_as(seq, 0, e->left, TY_DOUBLE);
+                fputs(", ", O);
+                gen_seq_temp_as(seq, 1, e->right, TY_DOUBLE);
+                fputc(')', O);
             } else {
-                fputs("tbn_div_i(", O); gen_expr(e->left); fputs(", ", O);
-                gen_expr(e->right); fputc(')', O);
+                fputs("tbn_div_i(", O); gen_seq_temp(seq, 0); fputs(", ", O);
+                gen_seq_temp(seq, 1); fputc(')', O);
             }
         } else if (strcmp(op, "+") == 0 || strcmp(op, "-") == 0 || strcmp(op, "*") == 0) {
             bool dbl = e->left->type == TY_DOUBLE || e->right->type == TY_DOUBLE;
             if (dbl) {
                 fputs("tbn_check_d((", O);
-                gen_expr_as(e->left, TY_DOUBLE);
+                gen_seq_temp_as(seq, 0, e->left, TY_DOUBLE);
                 fprintf(O, " %s ", op);
-                gen_expr_as(e->right, TY_DOUBLE);
+                gen_seq_temp_as(seq, 1, e->right, TY_DOUBLE);
                 fputs("))", O);
             } else {
                 const char *fn = strcmp(op, "+") == 0 ? "tbn_add_i" :
                                  strcmp(op, "-") == 0 ? "tbn_sub_i" : "tbn_mul_i";
-                fprintf(O, "%s(", fn); gen_expr(e->left); fputs(", ", O);
-                gen_expr(e->right); fputc(')', O);
+                fprintf(O, "%s(", fn); gen_seq_temp(seq, 0); fputs(", ", O);
+                gen_seq_temp(seq, 1); fputc(')', O);
             }
         } else {
             bool dbl = (e->left->type == TY_DOUBLE || e->right->type == TY_DOUBLE) &&
                        e->left->type != TY_BOOL && e->right->type != TY_BOOL;
             fputc('(', O);
-            if (dbl) gen_expr_as(e->left, TY_DOUBLE); else gen_expr(e->left);
+            if (dbl) gen_seq_temp_as(seq, 0, e->left, TY_DOUBLE);
+            else gen_seq_temp(seq, 0);
             fprintf(O, " %s ", op);
-            if (dbl) gen_expr_as(e->right, TY_DOUBLE); else gen_expr(e->right);
+            if (dbl) gen_seq_temp_as(seq, 1, e->right, TY_DOUBLE);
+            else gen_seq_temp(seq, 1);
             fputc(')', O);
         }
+        gen_seq_end();
         break;
     }
     }
@@ -578,26 +740,36 @@ static void gen_stmt(Stmt *s, Type ret) {
         tibyan_xfree(m);
         break;
     }
-    case ST_INDEX_ASSIGN:
+    case ST_INDEX_ASSIGN: {
+        /* الهدف ثم الفهرس ثم القيمة، يسارًا ليمين */
+        Expr *parts[3] = {s->args[0], s->args[1], s->expr};
+        Type wants[3] = {s->args[0]->type, s->args[1]->type, TY_ANY};
+        const char *tnames[3] = {s->args[0]->type_name,
+                                 s->args[1]->type_name, NULL};
+        ind();
+        int seq = gen_seq_begin(parts, 3, wants, tnames, 0, false);
         if (s->args[0]->type == TY_MAP ||
             (s->args[0]->type == TY_ANY && s->args[1]->type == TY_STRING)) {
-            ind(); fputs("tbn_map_set(", O);
+            fputs("tbn_map_set(", O);
             if (s->args[0]->type == TY_ANY) {
-                fputs("tbn_unbox_map(", O); gen_expr(s->args[0]); fputc(')', O);
-            } else gen_expr(s->args[0]);
-            fputs(", ", O); gen_expr_as(s->args[1], TY_STRING);
-            fputs(", ", O); gen_expr_as(s->expr, TY_ANY);
-            fputs(");\n", O);
-            break;
+                fputs("tbn_unbox_map(", O); gen_seq_temp(seq, 0); fputc(')', O);
+            } else gen_seq_temp(seq, 0);
+            fputs(", ", O); gen_seq_temp_as(seq, 1, s->args[1], TY_STRING);
+            fputs(", ", O); gen_seq_temp(seq, 2);
+            fputc(')', O);
+        } else {
+            fputs("tbn_list_set(", O);
+            if (s->args[0]->type == TY_ANY) {
+                fputs("tbn_unbox_list(", O); gen_seq_temp(seq, 0); fputc(')', O);
+            } else gen_seq_temp(seq, 0);
+            fputs(", ", O); gen_seq_temp_as(seq, 1, s->args[1], TY_INT);
+            fputs(", ", O); gen_seq_temp(seq, 2);
+            fputc(')', O);
         }
-        ind(); fputs("tbn_list_set(", O);
-        if (s->args[0]->type == TY_ANY) {
-            fputs("tbn_unbox_list(", O); gen_expr(s->args[0]); fputc(')', O);
-        } else gen_expr(s->args[0]);
-        fputs(", ", O); gen_expr_as(s->args[1], TY_INT);
-        fputs(", ", O); gen_expr_as(s->expr, TY_ANY);
-        fputs(");\n", O);
+        gen_seq_end();
+        fputs(";\n", O);
         break;
+    }
     case ST_FIELD_ASSIGN: {
         if (s->args[0]->type == TY_ANY) {
             ind(); fputs("{ TbnString *__k = tbn_str_new(", O);
@@ -798,67 +970,59 @@ static void gen_stmt(Stmt *s, Type ret) {
         break;
     }
     case ST_SWITCH: {
+        /* سلسلة شروط لا switch في C: القيمة تُقيَّم مرة، والحالات
+           تُقارن بترتيبها النصي حتى أول مطابقة، فلا يسرّب تكرار أو
+           تعبير حالة غير ثابت خطأ مترجم C عامًا (التكرار الثابت
+           خطأ ترجمة عربي في فحص الأنواع) */
         int id = tmp_counter++;
         int mark = pool_mark_id++;
+        bool is_str = s->decl_type == TY_STRING;
         ind(); fputs("{\n", O);
         indent_level++;
         ind(); fprintf(O, "size_t __pool_mark_%d = tbn_pool_mark(); (void)__pool_mark_%d;\n", mark, mark);
-        if (s->decl_type == TY_STRING) {
+        if (is_str) {
             ind(); fprintf(O, "TbnString *__sw%d = tbn_str_retain(", id);
             gen_expr(s->expr); fputs(");\n", O);
-            ind(); fprintf(O, "tbn_pool_drain_to(__pool_mark_%d);\n", mark);
-            ind(); fprintf(O, "bool __done%d = false;\n", id);
-            Stmt *def = NULL;
-            for (Stmt *cs = s->then_body; cs; cs = cs->next) {
-                if (!cs->expr) { def = cs; continue; }
-                gen_set_loc(cs->file, cs->line);
-                ind(); fprintf(O, "if (!__done%d && strcmp(__sw%d->data, (", id, id);
-                gen_expr(cs->expr);
-                fputs(")->data) == 0) {\n", O);
-                indent_level++;
-                ind(); fprintf(O, "__done%d = true;\n", id);
-                loop_stack[loop_sp++] = (LoopCtx){scope_count(), mark, try_depth, true, id};
-                gen_block(cs->then_body, ret);
-                loop_sp--;
-                indent_level--;
-                ind(); fputs("}\n", O);
-            }
-            if (def) {
-                ind(); fprintf(O, "if (!__done%d) {\n", id);
-                indent_level++;
-                loop_stack[loop_sp++] = (LoopCtx){scope_count(), mark, try_depth, true, id};
-                gen_block(def->then_body, ret);
-                loop_sp--;
-                indent_level--;
-                ind(); fputs("}\n", O);
-            }
-            ind(); fprintf(O, "if (0) goto __sw_end%d;\n", id);
-            ind(); fprintf(O, "__sw_end%d: ;\n", id);
-            ind(); fprintf(O, "tbn_str_release(__sw%d);\n", id);
         } else {
             ind(); fprintf(O, "int64_t __sw%d = ", id);
             gen_expr_as(s->expr, TY_INT);
             fputs(";\n", O);
-            ind(); fprintf(O, "tbn_pool_drain_to(__pool_mark_%d);\n", mark);
-            ind(); fprintf(O, "switch (__sw%d) {\n", id);
-            for (Stmt *cs = s->then_body; cs; cs = cs->next) {
-                if (cs->expr) {
-                    ind(); fputs("case ", O);
-                    gen_expr_as(cs->expr, TY_INT);
-                    fputs(": {\n", O);
-                } else {
-                    ind(); fputs("default: {\n", O);
-                }
-                indent_level++;
-                loop_stack[loop_sp++] = (LoopCtx){scope_count(), mark, try_depth, true, -1};
-                gen_block(cs->then_body, ret);
-                loop_sp--;
-                ind(); fputs("break;\n", O);
-                indent_level--;
-                ind(); fputs("}\n", O);
+        }
+        ind(); fprintf(O, "tbn_pool_drain_to(__pool_mark_%d);\n", mark);
+        ind(); fprintf(O, "bool __done%d = false;\n", id);
+        Stmt *def = NULL;
+        for (Stmt *cs = s->then_body; cs; cs = cs->next) {
+            if (!cs->expr) { def = cs; continue; }
+            gen_set_loc(cs->file, cs->line);
+            if (is_str) {
+                ind(); fprintf(O, "if (!__done%d && strcmp(__sw%d->data, (", id, id);
+                gen_expr_as(cs->expr, TY_STRING);
+                fputs(")->data) == 0) {\n", O);
+            } else {
+                ind(); fprintf(O, "if (!__done%d && __sw%d == (", id, id);
+                gen_expr_as(cs->expr, TY_INT);
+                fputs(")) {\n", O);
             }
+            indent_level++;
+            ind(); fprintf(O, "__done%d = true;\n", id);
+            loop_stack[loop_sp++] = (LoopCtx){scope_count(), mark, try_depth, true, id};
+            gen_block(cs->then_body, ret);
+            loop_sp--;
+            indent_level--;
             ind(); fputs("}\n", O);
         }
+        if (def) {
+            ind(); fprintf(O, "if (!__done%d) {\n", id);
+            indent_level++;
+            loop_stack[loop_sp++] = (LoopCtx){scope_count(), mark, try_depth, true, id};
+            gen_block(def->then_body, ret);
+            loop_sp--;
+            indent_level--;
+            ind(); fputs("}\n", O);
+        }
+        ind(); fprintf(O, "if (0) goto __sw_end%d;\n", id);
+        ind(); fprintf(O, "__sw_end%d: ;\n", id);
+        if (is_str) { ind(); fprintf(O, "tbn_str_release(__sw%d);\n", id); }
         indent_level--;
         ind(); fputs("}\n", O);
         break;
@@ -879,6 +1043,9 @@ static void gen_stmt(Stmt *s, Type ret) {
         indent_level--;
         ind(); fputs("} else {\n", O);
         indent_level++;
+        /* إزالة إطار هذه المحاولة قبل جسم الالتقاط: خطأ داخل الالتقاط
+           يذهب إلى حاول خارجية أو ينهي البرنامج، لا يقفز إلى هنا ثانية */
+        ind(); fputs("tbn_try_pop();\n", O);
         ind(); fprintf(O, "TbnString *%s = tbn_str_new(tbn_error_msg);\n", em);
         scope_push();
         scope_add(s->name, TY_STRING);
@@ -901,10 +1068,13 @@ static void gen_stmt(Stmt *s, Type ret) {
     case ST_FOREACH: {
         char *m = mangle_name(s->name);
         int id = tmp_counter++;
-        if (s->nargs > 0) { /* range */
+        if (s->nargs > 0) { /* مدى شامل الطرفين */
             int rid = tmp_counter++;
             ind(); fputs("{\n", O);
             indent_level++;
+            /* البداية ثم النهاية ثم الخطوة، مرة واحدة ويسارًا ليمين */
+            ind(); fprintf(O, "int64_t __cur%d = ", rid);
+            gen_expr_as(s->expr, TY_INT); fputs(";\n", O);
             ind(); fprintf(O, "int64_t __end%d = ", rid);
             gen_expr_as(s->args[0], TY_INT); fputs(";\n", O);
             ind(); fprintf(O, "int64_t __step%d = ", rid);
@@ -912,11 +1082,19 @@ static void gen_stmt(Stmt *s, Type ret) {
             else fputs("1", O);
             fputs(";\n", O);
             ind(); fprintf(O, "if (__step%d == 0) __step%d = 1;\n", rid, rid);
-            ind(); fprintf(O, "for (int64_t %s = ", m);
-            gen_expr_as(s->expr, TY_INT);
-            fprintf(O, "; __step%d > 0 ? %s <= __end%d : %s >= __end%d; %s += __step%d) {\n",
-                    rid, m, rid, m, rid, m, rid);
+            ind(); fprintf(O, "bool __done%d = false;\n", rid);
+            /* متغير الحلقة نسخة كل دورة: تعديله في الجسم لا يغيّر
+               التسلسل، والزيادة مشبعة فلا فيضان عند طرف المدى */
+            ind(); fprintf(O,
+                "for (int64_t %s = 0; !__done%d && "
+                "(__step%d > 0 ? __cur%d <= __end%d : __cur%d >= __end%d); "
+                "__done%d = (__step%d > 0 && __cur%d > INT64_MAX - __step%d) || "
+                "(__step%d < 0 && __cur%d < INT64_MIN - __step%d), "
+                "__cur%d += __done%d ? 0 : __step%d) {\n",
+                m, rid, rid, rid, rid, rid, rid,
+                rid, rid, rid, rid, rid, rid, rid, rid, rid, rid);
             indent_level++;
+            ind(); fprintf(O, "%s = __cur%d; (void)%s;\n", m, rid, m);
             {
                 int bmark = pool_mark_id++;
                 ind(); fprintf(O, "size_t __pool_mark_%d = tbn_pool_mark(); (void)__pool_mark_%d;\n", bmark, bmark);
@@ -932,15 +1110,26 @@ static void gen_stmt(Stmt *s, Type ret) {
             indent_level--;
             ind(); fputs("}\n", O);
         } else {
+            /* لقطة لحظة البدء: إضافة عناصر للأصلية داخل الجسم لا
+               تمدّ الحلقة. اللقطة مملوكة هنا وتُحرَّر مرة عند الخروج
+               الطبيعي؛ كسر/إرجاع/خطأ قد يسرّبها كما في نطاقات أخرى */
             ind(); fprintf(O, "{\n");
             indent_level++;
-            ind(); fprintf(O, "TbnList *__seq%d = ", id);
-            if (s->expr->type == TY_MAP) {
-                fputs("tbn_map_keys(", O); gen_expr(s->expr); fputs(");\n", O);
-            } else if (s->expr->type == TY_ANY) {
-                fputs("tbn_unbox_list(", O); gen_expr(s->expr); fputs(");\n", O);
-            } else { gen_expr(s->expr); fputs(";\n", O); }
-            ind(); fprintf(O, "tbn_list_retain(__seq%d);\n", id);
+            if (s->expr->type == TY_ANY) {
+                ind(); fprintf(O, "TbnList *__src%d = tbn_unbox_list(", id);
+                gen_expr(s->expr); fputs(");\n", O);
+                ind(); fprintf(O, "TbnList *__seq%d = tbn_list_snapshot(__src%d);\n",
+                               id, id);
+                ind(); fprintf(O, "tbn_list_release(__src%d);\n", id);
+            } else {
+                ind(); fprintf(O, "TbnList *__seq%d = ", id);
+                if (s->expr->type == TY_MAP) {
+                    fputs("tbn_map_keys(", O); gen_expr(s->expr); fputs(");\n", O);
+                } else {
+                    fputs("tbn_list_snapshot(", O); gen_expr(s->expr);
+                    fputs(");\n", O);
+                }
+            }
             ind(); fprintf(O, "for (size_t __i%d = 0; __i%d < __seq%d->len; __i%d++) {\n",
                            id, id, id, id);
             indent_level++;
@@ -979,7 +1168,10 @@ static void gen_stmt(Stmt *s, Type ret) {
             char *ct = c_type_named(ret, cur_ret_type_name);
             ind(); fprintf(O, "%s __ret%d = ", ct, id);
             tibyan_xfree(ct);
-            gen_expr_owned_named(s->expr, ret, cur_ret_type_name);
+            if (s->expr)
+                gen_expr_owned_named(s->expr, ret, cur_ret_type_name);
+            else
+                fputs("tbn_val_null()", O); /* أرجع وحدها في دالة أي */
             fputs(";\n", O);
             release_all_scopes();
             gen_try_pops(0);
@@ -1116,6 +1308,7 @@ static void gen_func_signature(Func *f, bool proto) {
 }
 
 void codegen_program(Program *prog, FILE *out) {
+    tibyan_reject_legacy_syntax();
     G = prog; tibyan_cg_prog = prog;
     O = out; indent_level = 0; tmp_counter = 0;
     scope_vars = NULL; scope_sp = 0; current_mark_sp = 0; pool_mark_id = 0;
@@ -1255,7 +1448,7 @@ void codegen_program(Program *prog, FILE *out) {
                 fprintf(O, "return tbn_default_%s();\n", sm);
                 tibyan_xfree(sm);
             }
-            else fputs("return tbn_val_int(0);\n", O);
+            else fputs("return tbn_val_null();\n", O);
         }
         indent_level = 0;
         fputs("}\n\n", O);
