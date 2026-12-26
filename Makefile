@@ -31,6 +31,7 @@ editor-test: src/editor.c src/lexer.c src/loader.c src/stdlib.c src/parser.c $(H
 test: tibyan editor-test
 	./editor-test
 	sh tests/run_tests.sh ./tibyan
+	sh tests/packages_test.sh ./tibyan
 
 install: tibyan man/tibyan.1
 	install -d $(BINDIR) $(MANDIR)
