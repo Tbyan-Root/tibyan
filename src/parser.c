@@ -90,7 +90,7 @@ static void enter(Parser *p, Token *t) {
                      "قسّم التعبير إلى متغيرات وسيطة أبسط");
 }
 static void leave(Parser *p) { p->depth--; }
-/* نهاية جملة: سطر جديد أو ؛ (كلاهما اختياري في الصيغة القديمة) */
+/* نهاية جملة: سطر جديد أو ؛ */
 static void skip_terms(Parser *p) {
     while (cur(p)->kind == TK_NEWLINE || cur(p)->kind == TK_SEMI) advance(p);
 }
@@ -110,18 +110,25 @@ static bool accept_clause(Parser *p, TokenKind k) {
     return false;
 }
 
-/* الصيغة القديمة بالأقواس مقبولة إصدارًا واحدًا بتحذير، ثم تُزال.
-   الأقواس في القاموس فقط هي الدائمة. */
-static const char *brace_warned_file = NULL;
+/* الصيغة القديمة بالأقواس أُزيلت: الكتل بالمسافة البادئة فقط،
+   والأقواس المعقوفة للقاموس فقط. المحلّل ما زال يقرأ الشكل القديم
+   ويسجّله حتى يستطيع fmt --from-braces تحويل ملف قديم، لكن
+   tibyan_reject_legacy_syntax ترفضه قبل فحص الأنواع والتشغيل. */
 static void warn_braces(Token *t) {
-    if (brace_warned_file == t->file) return;
-    brace_warned_file = t->file;
-    char ln[64];
-    tibyan_arabic_number(t->line, ln, sizeof ln);
-    fprintf(stderr,
-        "تحذير في ملف «%s»، في السطر %s: كتلة بالأقواس المعقوفة صيغة قديمة\n"
-        "الإصلاح: حوّلها بالمسافة البادئة: tibyan fmt --from-braces %s\n",
-        t->file, ln, t->file);
+    tibyan_legacy_record(t->file, t->line, "كتلة بالأقواس المعقوفة");
+}
+void tibyan_reject_legacy_syntax(void) {
+    const char *file, *what;
+    int line;
+    if (!tibyan_legacy_used(&file, &line, &what)) return;
+    char msg[512], fix[512];
+    snprintf(msg, sizeof msg,
+             "صيغة قديمة لم تعد مقبولة: %s", what);
+    snprintf(fix, sizeof fix,
+             "حوّل الملف كله إلى الصيغة الحالية بالأمر: "
+             "tibyan fmt --from-braces %s ثم أعد المحاولة",
+             file ? file : "<ملف>");
+    tibyan_error(file, line, msg, fix);
 }
 static Expr *new_expr(ExprKind k, Token *t) {
     Expr *e = tibyan_xmalloc(sizeof *e);
@@ -221,7 +228,13 @@ static Expr *parse_primary(Parser *p) {
     enter(p, t);
     Expr *e;
     switch (t->kind) {
-    case TK_INT: advance(p); e = new_expr(EX_INT, t); e->ival = t->ival; break;
+    case TK_INT:
+        advance(p);
+        if (t->int_min_mag)
+            parse_error(p, t->file, t->line, "عدد صحيح خارج النطاق",
+                        "أكبر صحيح ٩٢٢٣٣٧٢٠٣٦٨٥٤٧٧٥٨٠٧، وأصغره يُكتب "
+                        "-٩٢٢٣٣٧٢٠٣٦٨٥٤٧٧٥٨٠٨ بالسالب قبله مباشرة");
+        e = new_expr(EX_INT, t); e->ival = t->ival; break;
     case TK_DOUBLE: advance(p); e = new_expr(EX_DOUBLE, t); e->dval = t->dval; break;
     case TK_TRUE: advance(p); e = new_expr(EX_BOOL, t); e->bval = true; break;
     case TK_FALSE: advance(p); e = new_expr(EX_BOOL, t); e->bval = false; break;
@@ -351,6 +364,17 @@ static Expr *parse_power(Parser *p) {
 }
 static Expr *parse_unary(Parser *p) {
     Token *t = cur(p);
+    if (t->kind == TK_MINUS && p->pos + 1 < p->n &&
+        p->toks[p->pos + 1].kind == TK_INT &&
+        p->toks[p->pos + 1].int_min_mag) {
+        /* -٩٢٢٣٣٧٢٠٣٦٨٥٤٧٧٥٨٠٨ أصغر صحيح، وإن كان المقدار وحده
+           خارج النطاق: السالب والمقدار حرفي واحد هنا */
+        advance(p);
+        Token *lit = advance(p);
+        Expr *e = new_expr(EX_INT, t);
+        e->ival = lit->ival; /* INT64_MIN */
+        return e;
+    }
     if (t->kind == TK_MINUS || t->kind == TK_NOT || t->kind == TK_PLUS || t->kind == TK_TILDE) {
         advance(p);
         enter(p, t);
@@ -496,8 +520,8 @@ static Type parse_type_named(Parser *p, char **name_out) {
 }
 static Type parse_type(Parser *p) { return parse_type_named(p, NULL); }
 
-/* كتلة: إما مسافة بادئة مثل بايثون بعد «:» (الافتراضي الجديد)،
-   أو { ... } القديمة للتوافق، أو جملة واحدة على السطر نفسه بعد «:». */
+/* كتلة: مسافة بادئة مثل بايثون بعد «:»، أو جملة واحدة على السطر
+   نفسه بعد «:». شكل { ... } القديم يُقرأ ويسجَّل للرفض/الترحيل فقط. */
 static Stmt *parse_block(Parser *p) {
     Token *t = cur(p);
     enter(p, t);
@@ -527,7 +551,7 @@ static Stmt *parse_block(Parser *p) {
     if (!accept(p, TK_COLON)) {
         parse_error(p, t->file, t->line,
             "توقعت «:» ثم كتلة بمسافة بادئة",
-            "اكتب مثال: لو س > ٠:\n    اطبع س  (أو الصيغة القديمة { ... })");
+            "اكتب مثال: لو س > ٠:\n    اطبع س");
     }
     if (accept(p, TK_NEWLINE)) {
         if (cur(p)->kind != TK_INDENT) {
@@ -884,7 +908,7 @@ static Func *parse_func(Parser *p) {
               p->toks[p->pos + 1].kind == TK_LBRACE))
         f->ret = parse_type_named(p, &f->ret_type_name);
     if (is_extern) {
-        expect(p, TK_ASSIGN, "اكتب = ثم اسم رمز C بين اقتباس، مثال: خارجي دالة ق(س: صحيح) -> صحيح = \"abs\"");
+        expect(p, TK_ASSIGN, "اكتب = ثم اسم رمز C بين اقتباس، مثال: خارجي دالة ق(س: صحيح) صحيح = \"abs\"");
         Token *sym = expect(p, TK_STRING, "اكتب اسم رمز C بين علامتي اقتباس");
         f->extern_symbol = sym->text;
         accept_term(p);

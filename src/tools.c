@@ -467,9 +467,8 @@ static char *fmt_print(FTokList *l) {
         for (size_t i = 0; i < l->n; i++) {
             FTok *tk = &l->toks[i];
             if (tok_is(tk, "->")) skip[i] = true;
-            if (tok_is(tk, "متغير") && i + 2 < l->n &&
-                l->toks[i+1].kind == FT_IDENT && tok_is(&l->toks[i+2], "="))
-                skip[i] = true;
+            /* «متغير» لا تُحذف: حذفها يحوّل التصريح إلى إسناد ويغيّر
+               معنى الحجب في النطاقات الداخلية */
             if ((tok_is(tk, "اطبع") || tok_is(tk, "اعرض") || tok_is(tk, "اكتب") ||
                  tok_is(tk, "لو") || tok_is(tk, "طالما") || tok_is(tk, "بينما") ||
                  tok_is(tk, "اختر") || tok_is(tk, "طابق") || tok_is(tk, "التقط") ||
@@ -480,7 +479,14 @@ static char *fmt_print(FTokList *l) {
                     if (tok_is(&l->toks[j], "(")) depth++;
                     else if (tok_is(&l->toks[j], ")") && --depth == 0) break;
                 }
-                if (j < l->n) { skip[i+1] = true; skip[j] = true; }
+                /* لا نحذف أقواس الطباعة إن بدأ المعامل بقوس: «اطبع((-١) ^ ٢)»
+                   بلا أقواس خارجية تُقرأ خطأ */
+                bool print_kw = tok_is(tk, "اطبع") || tok_is(tk, "اعرض") ||
+                                tok_is(tk, "اكتب");
+                if (j < l->n && !(print_kw && i + 2 < l->n &&
+                                  tok_is(&l->toks[i+2], "("))) {
+                    skip[i+1] = true; skip[j] = true;
+                }
             }
             if (tok_is(tk, "اختر") || tok_is(tk, "طابق")) pend_sw = true;
             if (tok_is(tk, "بنية") || tok_is(tk, "سجل") ||
@@ -630,8 +636,9 @@ static char *fmt_print(FTokList *l) {
         } else if (prev) {
             /* مسافة بين رمزَين على السطر نفسه */
             bool space = true;
+            /* «!» تُطبع «ليس» كلمة، فتحتاج مسافة بعدها لا التصاقًا */
             bool prev_unary = (tok_is(prev, "-") || tok_is(prev, "+") ||
-                               tok_is(prev, "!") || tok_is(prev, "~")) &&
+                               tok_is(prev, "~")) &&
                               !can_end_stmt(prevprev);
             if (tok_is(t, "،") || tok_is(t, ")") || tok_is(t, "]") ||
                 tok_is(t, ".") || tok_is(t, "..") ||
@@ -1504,4 +1511,870 @@ int tool_repl(int argc, char **argv, const char *self_exe) {
     _rmdir(r.dir);
 #endif
     return 0;
+}
+
+/* ================= حزم تبيان: init/add/update/remove/list/search/vendor =================
+   منطق tibyan-pkg المستقل منقول إلى C11 داخل الثنائي: لا اعتماد على
+   سكربت صدفة وقت التشغيل، وgit وحده عملية فرعية في add/update فقط.
+   البناء والفحص والبحث والقائمة والتوريد لا تلمس الشبكة أبدًا.
+   البيان «تبيان.حزمة» هو القفل: اعتماد: الاسم | الرابط | الالتزام
+   الكامل (٤٠ حرفًا) | الترخيص | الوسم أو -. الترخيص إلزامي. */
+#define PKG_MANIFEST "تبيان.حزمة"
+#define PKG_LIBDIR "مكتبات"
+#define PKG_PIN ".تبيان-بصمة"
+
+typedef struct {
+    char *name, *url, *commit, *license, *tag;
+} PkgDep;
+typedef struct {
+    char *name, *version, *license;
+    PkgDep *deps;
+    size_t ndeps, capdeps;
+} PkgManifest;
+
+static int pkg_error(const char *what, const char *fix) {
+    tool_error(what, fix);
+    return 1;
+}
+static char *pkg_join(const char *a, const char *b) {
+    StrBuf s = {0};
+    sb_puts(&s, a);
+    size_t n = strlen(a);
+    if (n && a[n - 1] != '/' && a[n - 1] != '\\') sb_putc(&s, '/');
+    sb_puts(&s, b);
+    return sb_finish(&s);
+}
+static bool pkg_exists(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0;
+}
+static bool pkg_is_dir(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+static bool pkg_mkdir(const char *path) {
+#ifdef _WIN32
+    return _mkdir(path) == 0 || pkg_is_dir(path);
+#else
+    return mkdir(path, 0777) == 0 || pkg_is_dir(path);
+#endif
+}
+static bool pkg_remove_tree(const char *path) {
+    struct stat st;
+#ifdef _WIN32
+    if (stat(path, &st) != 0) return true;
+    if (!S_ISDIR(st.st_mode)) return remove(path) == 0;
+    char *pat = pkg_join(path, "*");
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    tibyan_xfree(pat);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (strcmp(fd.cFileName, ".") == 0 ||
+                strcmp(fd.cFileName, "..") == 0) continue;
+            char *child = pkg_join(path, fd.cFileName);
+            pkg_remove_tree(child);
+            tibyan_xfree(child);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    return _rmdir(path) == 0;
+#else
+    if (lstat(path, &st) != 0) return true;
+    if (!S_ISDIR(st.st_mode)) return remove(path) == 0;
+    DIR *d = opendir(path);
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+                continue;
+            char *child = pkg_join(path, e->d_name);
+            pkg_remove_tree(child);
+            tibyan_xfree(child);
+        }
+        closedir(d);
+    }
+    return rmdir(path) == 0;
+#endif
+}
+/* تشغيل argv بلا صدفة؛ إن طُلب capture التُقط stdout (stderr يرث). */
+static int pkg_run(char *const argv[], char **capture) {
+    if (capture) *capture = NULL;
+#ifdef _WIN32
+    char cmd[8192];
+    size_t w = 0;
+    for (int i = 0; argv[i]; i++) {
+        if (i && w + 1 < sizeof cmd) cmd[w++] = ' ';
+        bool quote = strchr(argv[i], ' ') || strchr(argv[i], '\t') ||
+                     argv[i][0] == 0;
+        if (quote && w + 1 < sizeof cmd) cmd[w++] = '"';
+        for (const char *p = argv[i]; *p; p++) {
+            if (*p == '"' && w + 1 < sizeof cmd) cmd[w++] = '\\';
+            if (w + 1 < sizeof cmd) cmd[w++] = *p;
+        }
+        if (quote && w + 1 < sizeof cmd) cmd[w++] = '"';
+    }
+    cmd[w] = 0;
+    HANDLE rd = NULL, wr = NULL;
+    SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
+    if (capture && !CreatePipe(&rd, &wr, &sa, 0)) return -1;
+    if (capture) SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    if (capture) {
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdOutput = wr;
+        si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    }
+    memset(&pi, 0, sizeof pi);
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
+        if (rd) CloseHandle(rd);
+        if (wr) CloseHandle(wr);
+        return -1;
+    }
+    if (wr) CloseHandle(wr);
+    if (capture) {
+        StrBuf b = {0};
+        char chunk[4096];
+        DWORD r;
+        while (ReadFile(rd, chunk, sizeof chunk, &r, NULL) && r > 0)
+            sb_putn(&b, chunk, r);
+        CloseHandle(rd);
+        *capture = sb_finish(&b);
+    }
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return (int)code;
+#else
+    int fds[2] = {-1, -1};
+    if (capture && pipe(fds) != 0) return -1;
+    pid_t pid = fork();
+    if (pid < 0) {
+        if (fds[0] >= 0) { close(fds[0]); close(fds[1]); }
+        return -1;
+    }
+    if (pid == 0) {
+        if (capture) {
+            dup2(fds[1], STDOUT_FILENO);
+            close(fds[0]);
+            close(fds[1]);
+        }
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    if (capture) {
+        close(fds[1]);
+        StrBuf b = {0};
+        char chunk[4096];
+        ssize_t r;
+        while ((r = read(fds[0], chunk, sizeof chunk)) > 0)
+            sb_putn(&b, chunk, (size_t)r);
+        close(fds[0]);
+        *capture = sb_finish(&b);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) return -1;
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    return -1;
+#endif
+}
+static bool pkg_valid_name(const char *s) {
+    if (!s || !s[0] || s[0] == '.') return false;
+    return !strchr(s, '/') && !strchr(s, '\\') && !strchr(s, '|') &&
+           !strchr(s, '\n') && !strchr(s, '\r');
+}
+static bool pkg_bad_value(const char *s) {
+    return !s || !s[0] || s[0] == '-' || strchr(s, '|') ||
+           strchr(s, '\n') || strchr(s, '\r');
+}
+static void pkg_free_manifest(PkgManifest *m) {
+    tibyan_xfree(m->name);
+    tibyan_xfree(m->version);
+    tibyan_xfree(m->license);
+    for (size_t i = 0; i < m->ndeps; i++) {
+        tibyan_xfree(m->deps[i].name);
+        tibyan_xfree(m->deps[i].url);
+        tibyan_xfree(m->deps[i].commit);
+        tibyan_xfree(m->deps[i].license);
+        tibyan_xfree(m->deps[i].tag);
+    }
+    tibyan_xfree(m->deps);
+    memset(m, 0, sizeof *m);
+}
+/* تحليل بيان: أسطر «مفتاح: قيمة» وتعليق #، واعتماد مفصول بـ | */
+static bool pkg_parse_manifest(const char *path, PkgManifest *m) {
+    memset(m, 0, sizeof *m);
+    char *raw = read_file_raw(path);
+    if (!raw) return false;
+    for (char *line = strtok(raw, "\n"); line; line = strtok(NULL, "\n")) {
+        char *t = trim_dup(line);
+        if (!t[0] || t[0] == '#') { tibyan_xfree(t); continue; }
+        char *colon = strchr(t, ':');
+        if (!colon) { tibyan_xfree(t); continue; }
+        *colon = 0;
+        char *key = trim_dup(t);
+        char *val = trim_dup(colon + 1);
+        if (strcmp(key, "الاسم") == 0 && !m->name) m->name = tibyan_xstrdup(val);
+        else if (strcmp(key, "الإصدار") == 0 && !m->version)
+            m->version = tibyan_xstrdup(val);
+        else if (strcmp(key, "الترخيص") == 0 && !m->license)
+            m->license = tibyan_xstrdup(val);
+        else if (strcmp(key, "اعتماد") == 0) {
+            char *parts[5] = {0};
+            int np = 0;
+            char *save = val;
+            for (;;) {
+                char *bar = strchr(save, '|');
+                if (bar) *bar = 0;
+                if (np < 5) parts[np++] = trim_dup(save);
+                if (!bar) break;
+                save = bar + 1;
+            }
+            while (np < 5) parts[np++] = tibyan_xstrdup("");
+            if (m->ndeps == m->capdeps) {
+                m->capdeps = m->capdeps ? m->capdeps * 2 : 8;
+                m->deps = tibyan_xrealloc(m->deps,
+                                          m->capdeps * sizeof(PkgDep));
+            }
+            m->deps[m->ndeps].name = parts[0];
+            m->deps[m->ndeps].url = parts[1];
+            m->deps[m->ndeps].commit = parts[2];
+            m->deps[m->ndeps].license = parts[3];
+            m->deps[m->ndeps].tag = parts[4];
+            m->ndeps++;
+        }
+        tibyan_xfree(key);
+        tibyan_xfree(val);
+        tibyan_xfree(t);
+    }
+    tibyan_xfree(raw);
+    return true;
+}
+static int pkg_need_manifest(PkgManifest *m) {
+    if (!pkg_exists(PKG_MANIFEST))
+        return pkg_error("لا ملف " PKG_MANIFEST " في المجلد الحالي",
+                         "شغّل tibyan init من جذر المشروع");
+    if (!pkg_parse_manifest(PKG_MANIFEST, m))
+        return pkg_error("تعذر قراءة " PKG_MANIFEST,
+                         "تأكد من وجود الملف ومن صلاحيات القراءة");
+    return 0;
+}
+static PkgDep *pkg_find_dep(PkgManifest *m, const char *name) {
+    for (size_t i = 0; i < m->ndeps; i++)
+        if (strcmp(m->deps[i].name, name) == 0) return &m->deps[i];
+    return NULL;
+}
+/* إعادة كتابة البيان: حذف سطر اعتماد بالاسم، وإضافة سطر جديد إن طُلب */
+static bool pkg_rewrite_dep(const char *name, const char *url,
+                            const char *commit, const char *license,
+                            const char *tag) {
+    char *raw = read_file_raw(PKG_MANIFEST);
+    if (!raw) return false;
+    StrBuf out = {0};
+    char *cursor = raw;
+    while (*cursor) {
+        char *nl = strchr(cursor, '\n');
+        size_t len = nl ? (size_t)(nl - cursor) : strlen(cursor);
+        char *line = tibyan_xstrndup(cursor, len);
+        bool drop = false;
+        if (starts_with(line, "اعتماد:")) {
+            char *bar = strchr(line, '|');
+            char *nm = trim_dup(bar ? (char[]){0} : line + strlen("اعتماد:"));
+            if (bar) {
+                char *tmp = tibyan_xstrndup(line + strlen("اعتماد:"),
+                                            (size_t)(bar - line) -
+                                                strlen("اعتماد:"));
+                tibyan_xfree(nm);
+                nm = trim_dup(tmp);
+                tibyan_xfree(tmp);
+            }
+            drop = strcmp(nm, name) == 0;
+            tibyan_xfree(nm);
+        }
+        if (!drop) {
+            sb_putn(&out, cursor, len);
+            sb_putc(&out, '\n');
+        }
+        tibyan_xfree(line);
+        if (!nl) break;
+        cursor = nl + 1;
+    }
+    tibyan_xfree(raw);
+    if (url) {
+        char buf[4096];
+        snprintf(buf, sizeof buf, "اعتماد: %s | %s | %s | %s | %s\n",
+                 name, url, commit, license, tag);
+        sb_puts(&out, buf);
+    }
+    char *text = sb_finish(&out);
+    bool ok = write_file_raw(PKG_MANIFEST, text);
+    tibyan_xfree(text);
+    return ok;
+}
+/* جلب رابط git إلى مكتبات/<اسم الحزمة> وتثبيته. عند النجاح يملأ
+   name/commit/license (يحررها المنادي). الشبكة هنا فقط وبطلب صريح. */
+static int pkg_fetch(const char *url, const char *ref, char **name_out,
+                     char **commit_out, char **license_out) {
+    *name_out = *commit_out = *license_out = NULL;
+    char tmp[256];
+    long pid =
+#ifdef _WIN32
+        (long)GetCurrentProcessId();
+#else
+        (long)getpid();
+#endif
+    int tries = 0;
+    do {
+        snprintf(tmp, sizeof tmp, ".تبيان-جلب-%ld-%d", pid, tries++);
+    } while (pkg_exists(tmp) && tries < 100);
+    if (!pkg_mkdir(tmp))
+        return pkg_error("تعذر إنشاء مجلد مؤقت للجلب",
+                         "تأكد من صلاحيات الكتابة في جذر المشروع");
+    char *repo = pkg_join(tmp, "repo");
+    char *clone_argv[] = {"git", "clone", "--quiet", "--",
+                          (char *)url, repo, NULL};
+    int rc = pkg_run(clone_argv, NULL);
+    if (rc != 0) {
+        char msg[1024];
+        snprintf(msg, sizeof msg, "تعذر جلب الاعتماد من: %s", url);
+        pkg_remove_tree(tmp);
+        tibyan_xfree(repo);
+        return pkg_error(msg, "تأكد من الرابط ومن تثبيت git ومن اتصال "
+                              "الشبكة أو المسار المحلي");
+    }
+    if (ref && ref[0]) {
+        char *co_argv[] = {"git", "-C", repo, "checkout", "--quiet",
+                           (char *)ref, NULL};
+        if (pkg_run(co_argv, NULL) != 0) {
+            char msg[1024];
+            snprintf(msg, sizeof msg, "لا وسم أو التزام بهذا الاسم: %s", ref);
+            pkg_remove_tree(tmp);
+            tibyan_xfree(repo);
+            return pkg_error(msg, "راجع وسوم المستودع");
+        }
+    }
+    char *mpath = pkg_join(repo, PKG_MANIFEST);
+    PkgManifest pm;
+    if (!pkg_exists(mpath) || !pkg_parse_manifest(mpath, &pm)) {
+        pkg_remove_tree(tmp);
+        tibyan_xfree(repo);
+        tibyan_xfree(mpath);
+        return pkg_error("الاعتماد بلا ملف " PKG_MANIFEST,
+                         "كل حزمة تبيان تحمل بيانها في جذرها");
+    }
+    tibyan_xfree(mpath);
+    if (!pkg_valid_name(pm.name)) {
+        char msg[1024];
+        snprintf(msg, sizeof msg, "اسم حزمة غير صالح: %s",
+                 pm.name ? pm.name : "");
+        pkg_free_manifest(&pm);
+        pkg_remove_tree(tmp);
+        tibyan_xfree(repo);
+        return pkg_error(msg, "الاسم بلا / ولا | ولا يبدأ بنقطة");
+    }
+    if (!pm.license || !pm.license[0] || strcmp(pm.license, "-") == 0) {
+        char msg[1024];
+        snprintf(msg, sizeof msg, "الحزمة %s بلا ترخيص معلن", pm.name);
+        pkg_free_manifest(&pm);
+        pkg_remove_tree(tmp);
+        tibyan_xfree(repo);
+        return pkg_error(msg, "أضف «الترخيص: <SPDX>» إلى " PKG_MANIFEST
+                              " في الحزمة؛ لا نشحن كودًا بلا حق استعمال");
+    }
+    char *commit = NULL;
+    char *rp_argv[] = {"git", "-C", repo, "rev-parse", "HEAD", NULL};
+    if (pkg_run(rp_argv, &commit) != 0 || !commit) {
+        tibyan_xfree(commit);
+        pkg_free_manifest(&pm);
+        pkg_remove_tree(tmp);
+        tibyan_xfree(repo);
+        return pkg_error("تعذر قراءة التزام الاعتماد المثبّت",
+                         "تأكد أن الرابط مستودع git سليم");
+    }
+    char *commit_t = trim_dup(commit);
+    tibyan_xfree(commit);
+    if (!pkg_mkdir(PKG_LIBDIR)) {
+        tibyan_xfree(commit_t);
+        pkg_free_manifest(&pm);
+        pkg_remove_tree(tmp);
+        tibyan_xfree(repo);
+        return pkg_error("تعذر إنشاء مجلد " PKG_LIBDIR,
+                         "تأكد من صلاحيات الكتابة في جذر المشروع");
+    }
+    char *dest = pkg_join(PKG_LIBDIR, pm.name);
+    pkg_remove_tree(dest);
+    if (rename(repo, dest) != 0) {
+        tibyan_xfree(commit_t);
+        pkg_free_manifest(&pm);
+        pkg_remove_tree(tmp);
+        tibyan_xfree(repo);
+        tibyan_xfree(dest);
+        return pkg_error("تعذر نقل الاعتماد إلى " PKG_LIBDIR,
+                         "تأكد من صلاحيات الكتابة في جذر المشروع");
+    }
+    pkg_remove_tree(tmp);
+    char *pin = pkg_join(dest, PKG_PIN);
+    StrBuf pb = {0};
+    sb_puts(&pb, commit_t);
+    sb_putc(&pb, '\n');
+    char *pin_text = sb_finish(&pb);
+    write_file_raw(pin, pin_text);
+    tibyan_xfree(pin_text);
+    tibyan_xfree(pin);
+    *name_out = tibyan_xstrdup(pm.name);
+    *license_out = tibyan_xstrdup(pm.license);
+    *commit_out = commit_t;
+    pkg_free_manifest(&pm);
+    tibyan_xfree(repo);
+    tibyan_xfree(dest);
+    return 0;
+}
+static int pkg_cmd_init(int argc, char **argv) {
+    if (argc > 1)
+        return pkg_error("init يأخذ اسمًا واحدًا اختياريًا",
+                         "tibyan init [اسم]");
+    if (pkg_exists(PKG_MANIFEST))
+        return pkg_error("البيان موجود أصلًا: " PKG_MANIFEST, "حرّره مباشرة");
+    char cwd[1024];
+    const char *name = argc == 1 ? argv[0] : NULL;
+    char *base = NULL;
+    if (!name) {
+#ifdef _WIN32
+        if (!_getcwd(cwd, sizeof cwd)) cwd[0] = 0;
+#else
+        if (!getcwd(cwd, sizeof cwd)) cwd[0] = 0;
+#endif
+        const char *s1 = strrchr(cwd, '/');
+        const char *s2 = strrchr(cwd, '\\');
+        const char *s = s1 > s2 ? s1 : s2;
+        base = tibyan_xstrdup(s ? s + 1 : (cwd[0] ? cwd : "مشروع"));
+        name = base;
+    }
+    if (!pkg_valid_name(name)) {
+        tibyan_xfree(base);
+        return pkg_error("اسم مشروع غير صالح",
+                         "الاسم بلا / ولا | ولا يبدأ بنقطة؛ مرّر اسمًا صريحًا");
+    }
+    StrBuf b = {0};
+    sb_puts(&b, "# بيان حزمة تبيان\nالاسم: ");
+    sb_puts(&b, name);
+    sb_puts(&b, "\nالإصدار: 0.1.0\nالترخيص: MIT\n");
+    char *text = sb_finish(&b);
+    bool ok = write_file_raw(PKG_MANIFEST, text);
+    tibyan_xfree(text);
+    if (!ok) {
+        tibyan_xfree(base);
+        return pkg_error("تعذر كتابة " PKG_MANIFEST,
+                         "تأكد من صلاحيات الكتابة في المجلد الحالي");
+    }
+    printf("أُنشئ %s للمشروع %s\n", PKG_MANIFEST, name);
+    tibyan_xfree(base);
+    return 0;
+}
+static int pkg_cmd_add(int argc, char **argv) {
+    if (argc < 1 || argc > 2)
+        return pkg_error("add يحتاج رابط git ووسمًا اختياريًا",
+                         "tibyan add <رابط-git> [وسم|التزام]");
+    if (pkg_bad_value(argv[0]) || (argc == 2 && pkg_bad_value(argv[1])))
+        return pkg_error("رابط أو وسم غير صالح",
+                         "لا يبدأ بـ - ولا يحمل | ؛ راجع الرابط والوسم");
+    PkgManifest m;
+    int rc = pkg_need_manifest(&m);
+    if (rc) return rc;
+    pkg_free_manifest(&m);
+    char *name = NULL, *commit = NULL, *license = NULL;
+    rc = pkg_fetch(argv[0], argc == 2 ? argv[1] : NULL,
+                   &name, &commit, &license);
+    if (rc) return rc;
+    if (!pkg_rewrite_dep(name, argv[0], commit, license,
+                         argc == 2 ? argv[1] : "-")) {
+        tibyan_xfree(name); tibyan_xfree(commit); tibyan_xfree(license);
+        return pkg_error("تعذر تحديث " PKG_MANIFEST,
+                         "تأكد من صلاحيات الكتابة");
+    }
+    printf("أُضيف %s عند %s (%s) إلى %s/%s وثُبّت في %s\n",
+           name, commit, license, PKG_LIBDIR, name, PKG_MANIFEST);
+    tibyan_xfree(name); tibyan_xfree(commit); tibyan_xfree(license);
+    return 0;
+}
+static int pkg_cmd_update(int argc, char **argv) {
+    if (argc > 2)
+        return pkg_error("update يأخذ اسمًا ووسمًا اختياريين",
+                         "tibyan update [اسم] [وسم|التزام]");
+    if ((argc >= 1 && pkg_bad_value(argv[0])) ||
+        (argc == 2 && pkg_bad_value(argv[1])))
+        return pkg_error("اسم أو وسم غير صالح", "راجع tibyan list");
+    PkgManifest m;
+    int rc = pkg_need_manifest(&m);
+    if (rc) return rc;
+    if (m.ndeps == 0) {
+        pkg_free_manifest(&m);
+        return pkg_error("لا اعتماديات في " PKG_MANIFEST, "أضف أولًا بـ tibyan add");
+    }
+    if (argc >= 1 && !pkg_find_dep(&m, argv[0])) {
+        char msg[1024];
+        snprintf(msg, sizeof msg, "لا اعتماد بهذا الاسم: %s", argv[0]);
+        pkg_free_manifest(&m);
+        return pkg_error(msg, "اعرض القائمة بـ tibyan list");
+    }
+    /* نسخة من القائمة: إعادة كتابة البيان لا تمس الذاكرة، لكن الجلب
+       يستبدل مكتبات/<اسم> فلا نقرأ من القرص أثناء الحلقة. */
+    for (size_t i = 0; i < m.ndeps; i++) {
+        PkgDep *d = &m.deps[i];
+        if (argc >= 1 && strcmp(argv[0], d->name) != 0) continue;
+        char *name = NULL, *commit = NULL, *license = NULL;
+        rc = pkg_fetch(d->url, argc == 2 ? argv[1] : NULL,
+                       &name, &commit, &license);
+        if (rc) { pkg_free_manifest(&m); return rc; }
+        if (strcmp(name, d->name) != 0) {
+            char msg[1024];
+            snprintf(msg, sizeof msg, "تغيّر اسم الحزمة: %s أصبح %s",
+                     d->name, name);
+            tibyan_xfree(name); tibyan_xfree(commit); tibyan_xfree(license);
+            pkg_free_manifest(&m);
+            return pkg_error(msg, "راجع الرابط");
+        }
+        if (!pkg_rewrite_dep(d->name, d->url, commit, license,
+                             argc == 2 ? argv[1] : "-")) {
+            tibyan_xfree(name); tibyan_xfree(commit); tibyan_xfree(license);
+            pkg_free_manifest(&m);
+            return pkg_error("تعذر تحديث " PKG_MANIFEST,
+                             "تأكد من صلاحيات الكتابة");
+        }
+        if (strcmp(commit, d->commit) == 0)
+            printf("%s محدّث أصلًا عند %s\n", d->name, commit);
+        else
+            printf("حُدّث %s: %s -> %s\n", d->name, d->commit, commit);
+        tibyan_xfree(name); tibyan_xfree(commit); tibyan_xfree(license);
+    }
+    pkg_free_manifest(&m);
+    return 0;
+}
+static int pkg_cmd_remove(int argc, char **argv) {
+    if (argc != 1)
+        return pkg_error("remove يحتاج اسم اعتماد", "tibyan remove <اسم>");
+    if (!pkg_valid_name(argv[0]))
+        return pkg_error("اسم اعتماد غير صالح", "اعرض القائمة بـ tibyan list");
+    PkgManifest m;
+    int rc = pkg_need_manifest(&m);
+    if (rc) return rc;
+    bool found = pkg_find_dep(&m, argv[0]) != NULL;
+    pkg_free_manifest(&m);
+    if (!found) {
+        char msg[1024];
+        snprintf(msg, sizeof msg, "لا اعتماد بهذا الاسم: %s", argv[0]);
+        return pkg_error(msg, "اعرض القائمة بـ tibyan list");
+    }
+    if (!pkg_rewrite_dep(argv[0], NULL, NULL, NULL, NULL))
+        return pkg_error("تعذر تحديث " PKG_MANIFEST, "تأكد من صلاحيات الكتابة");
+    char *dest = pkg_join(PKG_LIBDIR, argv[0]);
+    pkg_remove_tree(dest);
+    tibyan_xfree(dest);
+    printf("حُذف %s من %s ومن %s/\n", argv[0], PKG_MANIFEST, PKG_LIBDIR);
+    return 0;
+}
+static int pkg_cmd_list(int argc, char **argv) {
+    (void)argv;
+    if (argc != 0)
+        return pkg_error("list بلا وسائط", "tibyan list");
+    PkgManifest m;
+    int rc = pkg_need_manifest(&m);
+    if (rc) return rc;
+    if (m.ndeps == 0) puts("لا اعتماديات");
+    for (size_t i = 0; i < m.ndeps; i++)
+        printf("%s\t%s\t%s\t%s\n", m.deps[i].name, m.deps[i].commit,
+               m.deps[i].license, m.deps[i].url);
+    pkg_free_manifest(&m);
+    return 0;
+}
+/* استخراج قيمة نصية من كائن JSON في سطر واحد: "مفتاح": "قيمة" */
+static char *pkg_json_field(const char *line, const char *key) {
+    char pat[128];
+    snprintf(pat, sizeof pat, "\"%s\"", key);
+    const char *p = strstr(line, pat);
+    if (!p) return tibyan_xstrdup("");
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == ':') p++;
+    if (*p != '"') return tibyan_xstrdup("");
+    p++;
+    StrBuf b = {0};
+    while (*p && *p != '"') {
+        if (*p == '\\' && p[1]) {
+            p++;
+            if (*p == 'n') sb_putc(&b, '\n');
+            else if (*p == 't') sb_putc(&b, '\t');
+            else sb_putc(&b, *p);
+            p++;
+        } else sb_putc(&b, *p++);
+    }
+    return sb_finish(&b);
+}
+static int pkg_search_in(const char *index_text, const char *query) {
+    char *raw = tibyan_xstrdup(index_text);
+    int shown = 0;
+    for (char *line = strtok(raw, "\n"); line; line = strtok(NULL, "\n")) {
+        if (!strstr(line, "\"الاسم\"")) continue;
+        if (query[0] && !strstr(line, query)) continue;
+        char *name = pkg_json_field(line, "الاسم");
+        char *desc = pkg_json_field(line, "الوصف");
+        char *lic = pkg_json_field(line, "الترخيص");
+        char *repo = pkg_json_field(line, "المستودع");
+        printf("%s — %s [%s] %s\n", name, desc, lic, repo);
+        shown++;
+        tibyan_xfree(name); tibyan_xfree(desc);
+        tibyan_xfree(lic); tibyan_xfree(repo);
+    }
+    tibyan_xfree(raw);
+    if (!shown) puts("لا نتائج في الفهرس");
+    return 0;
+}
+static int pkg_cmd_search(int argc, char **argv, const char *self_exe) {
+    if (argc > 1)
+        return pkg_error("search يأخذ كلمة واحدة اختيارية", "tibyan search [كلمة]");
+    const char *query = argc == 1 ? argv[0] : "";
+    const char *index = getenv("TIBYAN_INDEX");
+    char *text = NULL;
+    if (index && index[0]) {
+        text = read_file_raw(index);
+        if (!text) {
+            char msg[1024];
+            snprintf(msg, sizeof msg, "لا فهرس حزم في TIBYAN_INDEX: %s", index);
+            return pkg_error(msg, "عيّن TIBYAN_INDEX لمسار index.json موجود");
+        }
+    } else if ((text = read_file_raw("index.json")) == NULL && self_exe) {
+        /* بجانب الثنائي أو في ../share/tibyan عند التثبيت */
+        char *exe = tibyan_xstrdup(self_exe);
+        char *s1 = strrchr(exe, '/');
+        char *s2 = strrchr(exe, '\\');
+        char *s = s1 > s2 ? s1 : s2;
+        if (s) {
+            *s = 0;
+            char *cand = pkg_join(exe, "index.json");
+            text = read_file_raw(cand);
+            tibyan_xfree(cand);
+            if (!text) {
+                char *share = pkg_join(exe, "../share/tibyan/index.json");
+                text = read_file_raw(share);
+                tibyan_xfree(share);
+            }
+        }
+        tibyan_xfree(exe);
+    }
+    if (!text) {
+        /* فهرس منسّق مدمج: البحث يعمل بلا خادم وبلا ملف خارجي،
+           وTIBYAN_INDEX أو index.json محلي يتجاوزانه. */
+        static const char *embedded =
+            "{\"الاسم\": \"حسابيات\", \"الوصف\": \"دوال حسابية صغيرة: "
+            "مضاعفة الجمع والمربع\", \"الترخيص\": \"MIT\", \"المستودع\": "
+            "\"examples/packages-src/حسابيات\"}\n"
+            "{\"الاسم\": \"نصيات\", \"الوصف\": \"دوال نصية صغيرة: تحية "
+            "وصرخة\", \"الترخيص\": \"MIT\", \"المستودع\": "
+            "\"examples/packages-src/نصيات\"}\n";
+        return pkg_search_in(embedded, query);
+    }
+    int rc = pkg_search_in(text, query);
+    tibyan_xfree(text);
+    return rc;
+}
+static int pkg_check_license_manifest(PkgManifest *m, bool quiet) {
+    int fail = 0;
+    if (!m->license || !m->license[0]) {
+        fprintf(stderr, "خطأ: المشروع بلا ترخيص في %s\n", PKG_MANIFEST);
+        fail = 1;
+    }
+    for (size_t i = 0; i < m->ndeps; i++) {
+        PkgDep *d = &m->deps[i];
+        if (!d->license[0] || strcmp(d->license, "-") == 0) {
+            fprintf(stderr, "خطأ: الاعتماد %s بلا ترخيص في %s\n",
+                    d->name, PKG_MANIFEST);
+            fail = 1;
+            continue;
+        }
+        char *dir = pkg_join(PKG_LIBDIR, d->name);
+        char *mp = pkg_join(dir, PKG_MANIFEST);
+        tibyan_xfree(dir);
+        if (pkg_exists(mp)) {
+            PkgManifest dm;
+            if (pkg_parse_manifest(mp, &dm)) {
+                if (!dm.license || !dm.license[0]) {
+                    fprintf(stderr, "خطأ: الحزمة %s بلا ترخيص في بيانها\n",
+                            d->name);
+                    fail = 1;
+                } else if (strcmp(dm.license, d->license) != 0) {
+                    fprintf(stderr, "خطأ: ترخيص %s في البيان (%s) لا يطابق "
+                                    "بيان الحزمة (%s)\n",
+                            d->name, d->license, dm.license);
+                    fail = 1;
+                }
+                pkg_free_manifest(&dm);
+            }
+        }
+        tibyan_xfree(mp);
+    }
+    if (fail)
+        return pkg_error("فحص الترخيص فشل",
+                         "كل اعتماد يعلن ترخيصه؛ لا نشحن كودًا بلا حق استعمال");
+    if (!quiet)
+        printf("التراخيص سليمة: المشروع %s وكل الاعتماديات معلنة\n",
+               m->license);
+    return 0;
+}
+static int pkg_cmd_check_license(void) {
+    PkgManifest m;
+    int rc = pkg_need_manifest(&m);
+    if (rc) return rc;
+    rc = pkg_check_license_manifest(&m, false);
+    pkg_free_manifest(&m);
+    return rc;
+}
+static bool pkg_is_commit(const char *s) {
+    if (strlen(s) != 40) return false;
+    for (int i = 0; i < 40; i++) {
+        char c = s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+              (c >= 'A' && c <= 'F')))
+            return false;
+    }
+    return true;
+}
+static int pkg_check_all(bool quiet) {
+    PkgManifest m;
+    int rc = pkg_need_manifest(&m);
+    if (rc) return rc;
+    if (!m.name || !m.name[0]) {
+        pkg_free_manifest(&m);
+        return pkg_error("البيان بلا اسم", "أضف «الاسم: ...» إلى " PKG_MANIFEST);
+    }
+    if (!m.version || !m.version[0]) {
+        pkg_free_manifest(&m);
+        return pkg_error("البيان بلا إصدار",
+                         "أضف «الإصدار: x.y.z» إلى " PKG_MANIFEST);
+    }
+    rc = pkg_check_license_manifest(&m, true);
+    if (rc) { pkg_free_manifest(&m); return rc; }
+    for (size_t i = 0; i < m.ndeps; i++) {
+        PkgDep *d = &m.deps[i];
+        char *dir = pkg_join(PKG_LIBDIR, d->name);
+        if (!pkg_is_dir(dir)) {
+            char msg[1024], fix[1200];
+            snprintf(msg, sizeof msg,
+                     "الاعتماد %s غير موجود في %s/ (بناء دون شبكة مستحيل)",
+                     d->name, PKG_LIBDIR);
+            snprintf(fix, sizeof fix,
+                     "tibyan add %s ثم tibyan vendor، وأودع %s/ في المشروع",
+                     d->url, PKG_LIBDIR);
+            tibyan_xfree(dir);
+            pkg_free_manifest(&m);
+            return pkg_error(msg, fix);
+        }
+        if (!pkg_is_commit(d->commit)) {
+            char msg[1024];
+            snprintf(msg, sizeof msg, "التزام %s غير مثبّت بدقة: %s",
+                     d->name, d->commit);
+            tibyan_xfree(dir);
+            pkg_free_manifest(&m);
+            return pkg_error(msg, "أعد الإضافة بـ tibyan add لتثبيت الالتزام الكامل");
+        }
+        char *pin_path = pkg_join(dir, PKG_PIN);
+        char *pin_raw = read_file_raw(pin_path);
+        char *pin = pin_raw ? trim_dup(pin_raw) : tibyan_xstrdup("");
+        tibyan_xfree(pin_raw);
+        tibyan_xfree(pin_path);
+        tibyan_xfree(dir);
+        if (strcmp(pin, d->commit) != 0) {
+            char msg[1200];
+            snprintf(msg, sizeof msg,
+                     "بصمة %s في %s/ (%s) لا تطابق المثبّت في البيان (%s)",
+                     d->name, PKG_LIBDIR, pin, d->commit);
+            tibyan_xfree(pin);
+            pkg_free_manifest(&m);
+            return pkg_error(msg, "أعد tibyan update أو tibyan vendor");
+        }
+        tibyan_xfree(pin);
+    }
+    if (!quiet)
+        printf("الفحص سليم دون شبكة: %s %s، الاعتماديات مثبّتة ومرخّصة "
+               "وموجودة في %s/\n", m.name, m.version, PKG_LIBDIR);
+    pkg_free_manifest(&m);
+    return 0;
+}
+static int pkg_cmd_vendor(void) {
+    if (pkg_check_all(true) != 0)
+        return pkg_error("الفحص فشل قبل التوريد",
+                         "أصلح ما أبلغ عنه tibyan check أولًا");
+    PkgManifest m;
+    int rc = pkg_need_manifest(&m);
+    if (rc) return rc;
+    StrBuf lock = {0};
+    sb_puts(&lock, "# اعتماديات مورّدة — توليد tibyan vendor، لا تحرّر يدويًا\n");
+    for (size_t i = 0; i < m.ndeps; i++) {
+        PkgDep *d = &m.deps[i];
+        char *dir = pkg_join(PKG_LIBDIR, d->name);
+        char *git = pkg_join(dir, ".git");
+        pkg_remove_tree(git);
+        tibyan_xfree(git);
+        char *pin = pkg_join(dir, PKG_PIN);
+        StrBuf pb = {0};
+        sb_puts(&pb, d->commit);
+        sb_putc(&pb, '\n');
+        char *pin_text = sb_finish(&pb);
+        write_file_raw(pin, pin_text);
+        tibyan_xfree(pin_text);
+        tibyan_xfree(pin);
+        tibyan_xfree(dir);
+        printf("وُرّد %s عند %s (بلا .git، صالح للإيداع في المشروع)\n",
+               d->name, d->commit);
+        sb_puts(&lock, d->name);
+        sb_putc(&lock, ' ');
+        sb_puts(&lock, d->commit);
+        sb_putc(&lock, ' ');
+        sb_puts(&lock, d->license);
+        sb_putc(&lock, '\n');
+    }
+    if (!pkg_mkdir(PKG_LIBDIR)) {
+        tibyan_xfree(lock.buf);
+        pkg_free_manifest(&m);
+        return pkg_error("تعذر إنشاء مجلد " PKG_LIBDIR,
+                         "تأكد من صلاحيات الكتابة");
+    }
+    char *lock_path = pkg_join(PKG_LIBDIR, "مقفلة.txt");
+    char *lock_text = sb_finish(&lock);
+    bool ok = write_file_raw(lock_path, lock_text);
+    tibyan_xfree(lock_text);
+    tibyan_xfree(lock_path);
+    pkg_free_manifest(&m);
+    if (!ok)
+        return pkg_error("تعذر كتابة " PKG_LIBDIR "/مقفلة.txt",
+                         "تأكد من صلاحيات الكتابة");
+    puts("كُتب " PKG_LIBDIR "/مقفلة.txt — البناء الآن دون شبكة من نسخة نظيفة");
+    return 0;
+}
+int tool_pkg(const char *cmd, int argc, char **argv, const char *self_exe) {
+    if (strcmp(cmd, "init") == 0) return pkg_cmd_init(argc, argv);
+    if (strcmp(cmd, "add") == 0) return pkg_cmd_add(argc, argv);
+    if (strcmp(cmd, "update") == 0) return pkg_cmd_update(argc, argv);
+    if (strcmp(cmd, "remove") == 0) return pkg_cmd_remove(argc, argv);
+    if (strcmp(cmd, "list") == 0) return pkg_cmd_list(argc, argv);
+    if (strcmp(cmd, "search") == 0) return pkg_cmd_search(argc, argv, self_exe);
+    if (strcmp(cmd, "vendor") == 0) {
+        if (argc != 0) return pkg_error("vendor بلا وسائط", "tibyan vendor");
+        return pkg_cmd_vendor();
+    }
+    if (strcmp(cmd, "check-license") == 0) {
+        if (argc != 0)
+            return pkg_error("check-license بلا وسائط", "tibyan check-license");
+        return pkg_cmd_check_license();
+    }
+    if (strcmp(cmd, "check") == 0) { /* فحص الحزم دون شبكة */
+        if (argc != 0)
+            return pkg_error("فحص الحزم بلا وسائط", "tibyan check");
+        return pkg_check_all(false);
+    }
+    return pkg_error("أمر حزم غير معروف", "راجع tibyan --help");
 }

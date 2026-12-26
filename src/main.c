@@ -37,13 +37,22 @@ static void usage(void) {
     puts("الاستخدام:");
     puts("  tibyan build <ملف.tbn> -o <الناتج> [--cc <مترجم>] [--target linux|windows] [--emit-c <ملف.c>]");
     puts("  tibyan run <ملف.tbn> [--cc <مترجم>]");
-    puts("  tibyan edit <ملف.tbn>");
-    puts("  tibyan check <ملف.tbn>");
+    puts("  tibyan edit <ملف.tbn>                  محرر RTL بهامش أيمن وأدلة مسافة");
+    puts("  tibyan check <ملف.tbn>                 فحص + تقرير مواضع التنسيق");
     puts("  tibyan bench <ملف.tbn> [مرات]");
-    puts("  tibyan fmt <ملف.tbn> [--check|--stdout]   تنسيق قياسي");
+    puts("  tibyan fmt [--from-braces] <ملف.tbn> [--check|--stdout]   منسّق إجباري");
     puts("  tibyan doc <مجلد> -o <مرجع.md>           مرجع من تعليقات ###");
     puts("  tibyan watch <ملف.tbn>                   إعادة بناء وتشغيل عند الحفظ");
     puts("  tibyan repl                              جلسة تفاعلية");
+    puts("  tibyan init [اسم]                        إنشاء بيان حزمة تبيان.حزمة");
+    puts("  tibyan add <رابط-git> [وسم|التزام]       جلب اعتماد إلى مكتبات/ وتثبيت التزامه وترخيصه");
+    puts("  tibyan update [اسم] [وسم|التزام]         إعادة حلّ اعتماد (أو الكل) وتحديث التثبيت");
+    puts("  tibyan remove <اسم>                      حذف اعتماد من البيان ومن مكتبات/");
+    puts("  tibyan list                              عرض الاعتماديات المثبتة");
+    puts("  tibyan search [كلمة]                     بحث في فهرس الحزم المنسّق (بلا خادم)");
+    puts("  tibyan vendor                            توريد الاعتماديات داخل المشروع بلا .git");
+    puts("  tibyan check                             فحص الحزم والتراخيص دون شبكة (بلا ملف)");
+    puts("  tibyan check-license                     فشل عند غياب ترخيص المشروع أو أي اعتماد");
     puts("  tibyan --help | --version");
 }
 
@@ -262,13 +271,24 @@ int main(int argc, char **argv) {
         if (argc < 3) { usage(); return 1; }
         return editor_run(argv[2], argv[0]);
     }
+    if (strcmp(argv[1], "init") == 0 || strcmp(argv[1], "add") == 0 ||
+        strcmp(argv[1], "update") == 0 || strcmp(argv[1], "remove") == 0 ||
+        strcmp(argv[1], "list") == 0 || strcmp(argv[1], "search") == 0 ||
+        strcmp(argv[1], "vendor") == 0 ||
+        strcmp(argv[1], "check-license") == 0)
+        return tool_pkg(argv[1], argc - 2, argv + 2, argv[0]);
     if (strcmp(argv[1], "check") == 0) {
-        if (argc < 3) { usage(); return 1; }
+        /* بلا ملف (أو --licenses): فحص بيان الحزم والتراخيص دون شبكة؛
+           بملف .tbn: فحص الصياغة والأنواع كما كان. */
+        if (argc < 3 || strcmp(argv[2], "--licenses") == 0)
+            return tool_pkg("check", 0, argv + 2, argv[0]);
         tibyan_arena_begin();
         Program *prog = load_program(argv[2]);
         typecheck_program(prog);
-        printf("سليم: %s\n", argv[2]);
         tibyan_arena_end();
+        /* المنسّق إجباري: check يبلّغ عن كل موضع سيغيّره دون كتابة */
+        if (tool_fmt_check_report(argv[2]) != 0) return 1;
+        printf("سليم: %s\n", argv[2]);
         return 0;
     }
     if (strcmp(argv[1], "bench") == 0) {
@@ -358,7 +378,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (strcmp(argv[1], "build") != 0 && strcmp(argv[1], "run") != 0) {
-        fprintf(stderr, "خطأ: أمر غير معروف: %s\nالإصلاح: استخدم build أو run أو edit أو check أو bench أو fmt أو doc أو watch أو repl\n", argv[1]);
+        fprintf(stderr, "خطأ: أمر غير معروف: %s\nالإصلاح: استخدم build أو run أو edit أو check أو bench أو fmt أو doc أو watch أو repl أو init أو add أو update أو remove أو list أو search أو vendor أو check-license\n", argv[1]);
         usage();
         return 1;
     }

@@ -106,6 +106,27 @@ void tibyan_xfree(void *p) {
     free(p);
 }
 char *tibyan_xstrdup(const char *s) { return tibyan_xstrndup(s, strlen(s)); }
+
+/* سجل أول استعمال للصيغة القديمة في هذه الترجمة (انظر lexer.h).
+   لا يُصفَّر تلقائيًا بين الملفات المستورَدة حتى لا يضيع استعمال في
+   ملف سابق، وأداة الترحيل تصفّره صراحة عند إعادة تحليل ناتجها. */
+static const char *legacy_file = NULL;
+static int legacy_line = 0;
+static const char *legacy_what = NULL;
+void tibyan_legacy_record(const char *file, int line, const char *what) {
+    if (legacy_what) return;
+    legacy_file = file; legacy_line = line; legacy_what = what;
+}
+void tibyan_legacy_reset(void) {
+    legacy_file = NULL; legacy_line = 0; legacy_what = NULL;
+}
+bool tibyan_legacy_used(const char **file, int *line, const char **what) {
+    if (!legacy_what) return false;
+    if (file) *file = legacy_file;
+    if (line) *line = legacy_line;
+    if (what) *what = legacy_what;
+    return true;
+}
 char *tibyan_xstrndup(const char *s, size_t n) {
     char *p = tibyan_xmalloc(n + 1);
     memcpy(p, s, n); p[n] = 0;
@@ -165,8 +186,8 @@ const char *token_kind_ar(TokenKind k) {
 }
 
 /* حالة المسافة البادئة (أسلوب بايثون): داخل الأقواس ()[]{} لا تُولَّد
-   رموز سطر/مسافة، فتبقى الصيغة القديمة بالأقواس المعقوفة تعمل كما هي،
-   وتعمل القوائم والقواميس متعددة الأسطر. */
+   رموز سطر/مسافة، فتعمل القوائم والقواميس متعددة الأسطر، ويبقى ملف
+   الأقواس القديم مقروءًا لأداة الترحيل وإن رُفض قبل التشغيل. */
 static int lex_bracket_depth = 0;
 static bool lex_line_has_tokens = false;
 static void push(TokenList *l, Token t) {
@@ -387,6 +408,7 @@ TokenList lex_source(const char *file, const char *src) {
         bool arabic_digit = (c == 0xD9 && s[i+1] >= 0xA0 && s[i+1] <= 0xA9);
         if (isdigit(c) || arabic_digit) {
             char norm[128]; size_t nn = 0; bool isdbl = false;
+            bool digits_dropped = false;
             /* قيمة الرقم عند الموضع أو -1، وطوله بالبايتات */
             #define DIGIT_AT(pos) (isdigit(s[pos]) ? s[pos] - '0' : \
                 (s[pos] == 0xD9 && s[pos+1] >= 0xA0 && s[pos+1] <= 0xA9) \
@@ -416,16 +438,20 @@ TokenList lex_source(const char *file, const char *src) {
                 if (!any) tibyan_error(file, line, "عدد ناقص بعد ٠x/٠b", "اكتب أرقامًا بعد البادئة");
                 norm[nn] = 0;
                 errno = 0;
-                long long v = strtoll(norm, NULL, base);
-                if (errno == ERANGE)
+                unsigned long long uv = strtoull(norm, NULL, base);
+                if (errno == ERANGE || uv > 9223372036854775808ULL)
                     tibyan_error(file, line, "عدد صحيح خارج النطاق", "استخدم عددًا أصغر");
-                t.kind = TK_INT; t.ival = (int64_t)v;
+                t.kind = TK_INT;
+                if (uv == 9223372036854775808ULL) {
+                    t.ival = INT64_MIN; t.int_min_mag = true;
+                } else t.ival = (int64_t)uv;
                 push(&l, t); continue;
             }
             for (;;) {
                 int d = DIGIT_AT(i);
                 if (d >= 0) {
                     if (nn + 1 < sizeof norm) norm[nn++] = (char)('0' + d);
+                    else digits_dropped = true;
                     i += (size_t)DIGIT_LEN(i);
                 } else if (s[i] == '_' || (s[i] == 0xD9 && s[i+1] == 0xAC)) {
                     i += s[i] == '_' ? 1 : 2; /* ٬ فاصل آلاف مقبول ومُهمَل */
@@ -475,10 +501,15 @@ TokenList lex_source(const char *file, const char *src) {
                     tibyan_error(file, line, "عدد عشري خارج النطاق", "استخدم عددًا عشريًا أصغر");
             } else {
                 t.kind = TK_INT;
-                long long v = strtoll(norm, NULL, 10);
-                if (errno == ERANGE)
+                unsigned long long uv = strtoull(norm, NULL, 10);
+                if (errno == ERANGE || digits_dropped ||
+                    uv > 9223372036854775808ULL)
                     tibyan_error(file, line, "عدد صحيح خارج النطاق", "استخدم عددًا صحيحًا أصغر أو نوع عشري");
-                t.ival = (int64_t)v;
+                if (uv == 9223372036854775808ULL) {
+                    /* المقدار وحده خارج النطاق، لكن -٩٢٢٣٣٧٢٠٣٦٨٥٤٧٧٥٨٠٨
+                       أصغر صحيح مشروع: المحلّل يقبله بعد سالب أحادي فقط */
+                    t.ival = INT64_MIN; t.int_min_mag = true;
+                } else t.ival = (int64_t)uv;
             }
             #undef DIGIT_AT
             #undef DIGIT_LEN
@@ -487,10 +518,14 @@ TokenList lex_source(const char *file, const char *src) {
         if ((c == '$' && (s[i+1] == '"' || s[i+1] == '\'')) ||
             c == '"' || c == '\'') {
             /* نص: "..." أو '...' أو ثلاثي متعدد الأسطر. الدمج {قيمة}
-               يعمل في النص العادي بلا أي علامة قبله؛ $ القديمة مقبولة
-               للتوافق فقط وليست من سطح اللغة الجديد. */
+               يعمل في النص العادي بلا أي علامة قبله؛ $ القديمة تُسجَّل
+               صيغة قديمة وتُرفض قبل التشغيل (انظر lexer.h). */
             bool interp = c == '$';
-            if (interp) i++;
+            if (interp) {
+                tibyan_legacy_record(file, line,
+                    "علامة $ قبل النص المدمج");
+                i++;
+            }
             unsigned char quote = s[i];
             bool triple = s[i+1] == quote && s[i+2] == quote;
             i += triple ? 3 : 1;
@@ -563,6 +598,21 @@ TokenList lex_source(const char *file, const char *src) {
             if (strncmp((const char *)s + i, ops[k].op, len) == 0) {
                 t.kind = ops[k].kind; i += len; matched = true; break;
             }
+        }
+        if (matched && (t.kind == TK_ARROW || t.kind == TK_AND ||
+                        t.kind == TK_OR || t.kind == TK_NOT ||
+                        t.kind == TK_INC || t.kind == TK_DEC ||
+                        t.kind == TK_QUESTION)) {
+            /* رموز السطح القديم: تُسجَّل وتُرفض قبل التشغيل، وتبقى
+               مقروءة هنا حتى يحوّلها fmt --from-braces. != ليست منها. */
+            const char *what =
+                t.kind == TK_ARROW ? "السهم -> لنوع الإرجاع" :
+                t.kind == TK_AND ? "العامل &&" :
+                t.kind == TK_OR ? "العامل ||" :
+                t.kind == TK_NOT ? "العامل ! للنفي" :
+                t.kind == TK_INC ? "العامل ++" :
+                t.kind == TK_DEC ? "العامل --" : "الثلاثي ? :";
+            tibyan_legacy_record(file, line, what);
         }
         if (!matched) {
             char msg[96];
