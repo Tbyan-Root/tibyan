@@ -152,6 +152,15 @@ expect_ok "struct" "نقطة{س: ١٠, ص: ٤, اسم: أ}
 ن.س = 10
 اطبع(ن)
 اطبع(مجموع(ن))'
+expect_ok "hamza in variable names" "٥" 'متغير سؤال: صحيح = 5
+اطبع(سوال)'
+expect_ok "tashkeel in variable names" "٧" 'متغير سَ: صحيح = 7
+اطبع(س)'
+expect_ok "hamza in struct and field names" "٣" 'بنية نقطه { س: صحيح }
+متغير ن = نقطة(3)
+اطبع(ن.س)'
+expect_ok "hamza in keyword" "١" 'متغير س: صحيح = 1
+لو (س == 1) { اطبع(س) }'
 expect_ok "enum" "١" 'تعداد لون { أحمر، أخضر، أزرق }
 اطبع(أخضر)'
 expect_ok "map" '{"الاسم": "أحمد", "العمر": ٣٠}

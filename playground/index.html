@@ -54,6 +54,15 @@
   .elbow{position:absolute;height:1px;border-radius:1px}
   .elbow.g-ok{background:#2f6f3e}
   .elbow.g-bad{background:#a3352f}
+  /* رأس العصاية: دايرة صغيرة مصمتة بلون العصاية، فوقها بالظبط */
+  .knob{position:absolute;width:5px;height:5px;border-radius:50%}
+  .knob.g-ok{background:#2f6f3e}
+  .knob.g-bad{background:#a3352f}
+  /* آخر العصاية النايمة: سهم صغير بنفس اللون */
+  .tip{position:absolute;width:0;height:0;border-style:solid;
+       border-color:transparent;border-left:0;border-top-width:4px;border-bottom-width:4px}
+  .tip.g-ok{border-right-color:#2f6f3e}
+  .tip.g-bad{border-right-color:#a3352f}
   #out{flex:1;overflow:auto;padding:12px;margin:0;font:14px/1.6 ui-monospace,monospace;
     white-space:pre-wrap;word-break:break-word;color:#c9d1d9}
   .status{padding:5px 12px;font-size:13px;border-top:1px solid var(--line);background:var(--panel)}
@@ -218,20 +227,41 @@ function drawGuides(){
     const ok = lead % 4 === 0;
     const cls = ok ? 'g-ok' : 'g-bad';
     const y = padT + i * lh + lh * 0.62;      /* خط قاعدة السطر */
+    const xo = Math.max(3, cw * 0.5 - 1);     /* عمود الربط داخل أول مسافة */
+    const x = padR + xo;
+    const top = y - lh + 5;                   /* فاصل صغير من فوق */
     /* الساق: نازلة من السطر اللي فوق لحد قاعدة هذا السطر، بلا زيادة تحته */
     const v = document.createElement('div');
     v.className = 'guide ' + cls;
-    v.style.top = (y - lh + 5) + 'px';        /* فاصل صغير من فوق */
+    v.style.top = top + 'px';
     v.style.height = (lh - 5) + 'px';
-    v.style.right = (padR + cw * 0.5 + 3) + 'px';
+    v.style.right = x + 'px';
     frag.appendChild(v);
-    /* القدم النائمة: بطول عدد المسافات نفسه */
+    /* رأس العصاية: دايرة صغيرة مصمتة، قمتها عند قمة الساق فلا تلمس الكلمة فوقها */
+    const k = document.createElement('div');
+    k.className = 'knob ' + cls;
+    k.style.top = top + 'px';
+    k.style.right = (x - 2) + 'px';
+    frag.appendChild(k);
+    /* القدم النائمة: بطول عدد المسافات نفسه، وواقفة قبل الكلمة */
+    const w = Math.max(2, lead * cw - xo - 7);   /* القدم تقف قبل الكلمة */
     const f = document.createElement('div');
     f.className = 'elbow ' + cls;
     f.style.top = y + 'px';
-    f.style.width = Math.max(3, lead * cw - 6) + 'px';   /* فاصل عن الكلمة */
-    f.style.right = (padR + cw * 0.5 + 3) + 'px';
+    f.style.width = w + 'px';
+    f.style.right = x + 'px';
     frag.appendChild(f);
+    /* آخر القدم: سهم صغير داخل آخرها، فلا يزيد مداها ناحية الكلمة */
+    const aw = Math.min(5, Math.max(3, Math.round(w * 0.4)));
+    const ah = Math.min(4, Math.max(2, Math.round(w * 0.3)));
+    const a = document.createElement('div');
+    a.className = 'tip ' + cls;
+    a.style.top = (y + 0.5 - ah) + 'px';
+    a.style.right = (x + w - aw) + 'px';
+    a.style.borderTopWidth = ah + 'px';
+    a.style.borderBottomWidth = ah + 'px';
+    a.style.borderRightWidth = aw + 'px';
+    frag.appendChild(a);
   }
   guidesEl.replaceChildren(frag);
   guidesEl.style.transform = 'translateY(' + (-codeEl.scrollTop) + 'px)';

@@ -303,30 +303,56 @@ TokenList lex_source_lenient(const char *file, const char *src) {
     return l;
 }
 
-/* توحيد للمقارنة فقط: يزيل التشكيل والتطويل ويوحّد الألف والياء والتاء
-   المربوطة، حتى لا تعتمد الكلمات المحجوزة على شكل الحروف. النص الأصلي
-   يبقى كما هو في الرسائل والمخرجات. */
-static void norm_kw(const char *in, char *out, size_t cap) {
+/* توحيد للمقارنة فقط: يزيل التشكيل والتطويل ويوحّد الألف والهمزات والياء
+   والتاء المربوطة، حتى لا تعتمد الكلمات المحجوزة ولا أسماء المتغيرات على
+   شكل الحروف. لا همزات ولا تشكيل: «أعد» و«اعد» و«أعِد» شيء واحد. */
+void tibyan_norm_ar(const char *in, char *out, size_t cap) {
     const unsigned char *p = (const unsigned char *)in;
     size_t o = 0;
-    while (*p && o + 2 < cap) {
-        if (p[0] == 0xD9 && p[1] >= 0x8B && p[1] <= 0x92) { p += 2; continue; }
-        if (p[0] == 0xD9 && p[1] == 0x80) { p += 2; continue; }
+    while (*p && o + 3 <= cap) {
+        /* التشكيل كله والتطويل والألف الخنجرية: تُحذف */
+        if (p[0] == 0xD9 && p[1] >= 0x8B && p[1] <= 0x9F) { p += 2; continue; }
+        if (p[0] == 0xD9 && (p[1] == 0x80 || p[1] == 0xB0)) { p += 2; continue; }
+        /* همزات الألف: آ أ إ ٱ ← ا */
         if (p[0] == 0xD8 && (p[1] == 0xA2 || p[1] == 0xA3 || p[1] == 0xA5)) {
             out[o++] = (char)0xD8; out[o++] = (char)0xA7; p += 2; continue;
         }
         if (p[0] == 0xD9 && p[1] == 0xB1) {
             out[o++] = (char)0xD8; out[o++] = (char)0xA7; p += 2; continue;
         }
+        /* همزة على واو ← و */
+        if (p[0] == 0xD8 && p[1] == 0xA4) {
+            out[o++] = (char)0xD9; out[o++] = (char)0x88; p += 2; continue;
+        }
+        /* همزة على ياء ← ي */
+        if (p[0] == 0xD8 && p[1] == 0xA6) {
+            out[o++] = (char)0xD9; out[o++] = (char)0x8A; p += 2; continue;
+        }
+        /* همزة مفردة: تُحذف، فلا نقف عليها */
+        if (p[0] == 0xD8 && p[1] == 0xA1) { p += 2; continue; }
+        /* ألف مقصورة ← ياء */
         if (p[0] == 0xD9 && p[1] == 0x89) {
             out[o++] = (char)0xD9; out[o++] = (char)0x8A; p += 2; continue;
         }
+        /* تاء مربوطة ← هاء */
         if (p[0] == 0xD8 && p[1] == 0xA9) {
             out[o++] = (char)0xD9; out[o++] = (char)0x87; p += 2; continue;
         }
         out[o++] = (char)*p++;
     }
     out[o] = 0;
+}
+
+/* اسمان متساويان إن اتفقا بعد إزالة الهمزات والتشكيل */
+bool tibyan_name_eq(const char *a, const char *b) {
+    if (!a || !b) return a == b;
+    if (strcmp(a, b) == 0) return true;
+    size_t la = strlen(a), lb = strlen(b);
+    if (la > 200 || lb > 200) return false;
+    char na[208], nb[208];
+    tibyan_norm_ar(a, na, sizeof na);
+    tibyan_norm_ar(b, nb, sizeof nb);
+    return strcmp(na, nb) == 0;
 }
 
 TokenList lex_source(const char *file, const char *src) {
@@ -604,26 +630,32 @@ TokenList lex_source(const char *file, const char *src) {
                 if (s[i] == 0xD8 && s[i+1] == 0x9F) break;
                 i++;
             }
-            char *txt = tibyan_xstrndup((const char *)s + start, i - start);
+            size_t n = i - start;
+            char *txt = tibyan_xstrndup((const char *)s + start, n);
+            /* الاسم الموحّد: بلا همزات ولا تشكيل، للمقارنة فقط. النص كما
+               كتبه المستخدم يبقى هو المعروض في الرسائل والمخرجات. */
+            char *key = tibyan_xmalloc(n + 2);
+            tibyan_norm_ar(txt, key, n + 2);
             bool found = false;
             for (int k = 0; KEYWORDS[k].kw; k++) {
-                if (strcmp(txt, KEYWORDS[k].kw) == 0) {
+                if (strcmp(key, KEYWORDS[k].kw) == 0) {
                     t.kind = KEYWORDS[k].kind; t.type = KEYWORDS[k].type; found = true; break;
                 }
             }
             if (!found) {
-                /* مطابقة بلا تشكيل: «أعد» و«أعِد» و«اعد» كلمة واحدة */
-                char a[128], b[128];
-                norm_kw(txt, a, sizeof a);
+                /* مطابقة بلا تشكيل ولا همزات: «أعد» و«أعِد» و«اعد» كلمة واحدة */
+                char b[128];
                 for (int k = 0; KEYWORDS[k].kw; k++) {
-                    norm_kw(KEYWORDS[k].kw, b, sizeof b);
-                    if (strcmp(a, b) == 0) {
+                    tibyan_norm_ar(KEYWORDS[k].kw, b, sizeof b);
+                    if (strcmp(key, b) == 0) {
                         t.kind = KEYWORDS[k].kind; t.type = KEYWORDS[k].type;
                         found = true; break;
                     }
                 }
             }
-            if (!found) { t.kind = TK_IDENT; t.text = txt; } else tibyan_xfree(txt);
+            tibyan_xfree(key);
+            if (!found) { t.kind = TK_IDENT; t.text = txt; }
+            else tibyan_xfree(txt);
             push(&l, t); continue;
         }
         /* operators / punctuation */

@@ -2,10 +2,15 @@
 #include "stdlib.h"
 #include "typecheck.h"
 #include "parser.h"
+#include "lexer.h"
 #include <stdlib.h>
 #include <string.h>
 
 char *mangle_name(const char *name) {
+    /* الاسم الموحّد: «أ» و«ا» و«أَ» تصير رمزًا واحدًا في C */
+    char nb[208];
+    tibyan_norm_ar(name, nb, sizeof nb);
+    name = nb;
     size_t n = strlen(name);
     char *out = tibyan_xmalloc(5 + n * 2 + 1);
     memcpy(out, "tbn_", 4);
@@ -49,7 +54,7 @@ static StructDecl *find_struct_cg(const char *name) {
     extern Program *tibyan_cg_prog;
     if (!name || !tibyan_cg_prog) return NULL;
     for (StructDecl *sd = tibyan_cg_prog->structs; sd; sd = sd->next)
-        if (strcmp(sd->name, name) == 0) return sd;
+        if (tibyan_name_eq(sd->name, name)) return sd;
     return NULL;
 }
 

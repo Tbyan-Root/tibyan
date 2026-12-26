@@ -1,5 +1,7 @@
 #include "stdlib.h"
+#include "lexer.h"
 #include <string.h>
+
 
 /* ٩ مكتبات قياسية: نظام، ملفات، نصوص، مجموعات، شبكة، بيانات، تشفير، وقت، حساب
    ٣ مكتبات رسمية: رياضيات (٨ وحدات)، رسوميات، واجهات */
@@ -10,7 +12,7 @@ static const char *LIBS[] = {
 
 bool tibyan_is_stdlib(const char *name) {
     for (int i = 0; LIBS[i]; i++)
-        if (strcmp(LIBS[i], name) == 0) return true;
+        if (tibyan_name_eq(LIBS[i], name)) return true;
     return false;
 }
 
@@ -127,10 +129,10 @@ static const Builtin BUILTINS[] = {
 
 const Builtin *tibyan_find_builtin(Program *prog, const char *name) {
     for (int i = 0; BUILTINS[i].name; i++) {
-        if (strcmp(BUILTINS[i].name, name) != 0) continue;
+        if (!tibyan_name_eq(BUILTINS[i].name, name)) continue;
         if (!BUILTINS[i].lib) return &BUILTINS[i];
         for (size_t j = 0; j < prog->nlibs; j++)
-            if (strcmp(prog->libs[j], BUILTINS[i].lib) == 0) return &BUILTINS[i];
+            if (tibyan_name_eq(prog->libs[j], BUILTINS[i].lib)) return &BUILTINS[i];
         return NULL; /* known but library not imported */
     }
     return NULL;

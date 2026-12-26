@@ -1,4 +1,5 @@
 #include "typecheck.h"
+#include "lexer.h"
 #include "parser.h"
 #include "stdlib.h"
 #include <stdio.h>
@@ -7,7 +8,7 @@
 
 Func *find_func(Program *prog, const char *name) {
     for (Func *f = prog->funcs; f; f = f->next)
-        if (strcmp(f->name, name) == 0) return f;
+        if (tibyan_name_eq(f->name, name)) return f;
     return NULL;
 }
 
@@ -29,7 +30,7 @@ typedef struct {
 static StructDecl *find_struct(Program *prog, const char *name) {
     if (!name) return NULL;
     for (StructDecl *sd = prog->structs; sd; sd = sd->next)
-        if (strcmp(sd->name, name) == 0) return sd;
+        if (tibyan_name_eq(sd->name, name)) return sd;
     return NULL;
 }
 static void check_type_exists(Checker *c, const char *file, int line,
@@ -56,7 +57,7 @@ static bool assignable_named(Type dst, const char *dn, Type src, const char *sn)
         if (src == TY_ANY) return false;
         if (dst == TY_ANY) return true; /* بنية تُحزم قاموسًا */
         return dst == TY_STRUCT && src == TY_STRUCT && dn && sn &&
-               strcmp(dn, sn) == 0;
+               tibyan_name_eq(dn, sn);
     }
     return assignable(dst, src);
 }
@@ -71,7 +72,7 @@ static void check_assignable(const char *file, int line, Type dst, Type src, con
 }
 static Var *lookup(Checker *c, const char *name) {
     for (Var *v = c->vars; v; v = v->next)
-        if (strcmp(v->name, name) == 0) return v;
+        if (tibyan_name_eq(v->name, name)) return v;
     return NULL;
 }
 
@@ -173,7 +174,7 @@ static Type check_expr(Checker *c, Expr *e) {
         StructDecl *sd = find_struct(c->prog, e->left->type_name);
         Param *fld = NULL;
         if (sd) for (size_t i = 0; i < sd->nfields; i++)
-            if (strcmp(sd->fields[i].name, e->str) == 0) fld = &sd->fields[i];
+            if (tibyan_name_eq(sd->fields[i].name, e->str)) fld = &sd->fields[i];
         if (!fld) {
             char msg[256];
             snprintf(msg, sizeof msg, "حقل غير موجود: %s", e->str);
@@ -624,7 +625,7 @@ static void check_stmts(Checker *c, Stmt *s) {
             StructDecl *sd = find_struct(c->prog, s->args[0]->type_name);
             Param *fld = NULL;
             if (sd) for (size_t i = 0; i < sd->nfields; i++)
-                if (strcmp(sd->fields[i].name, s->name) == 0) fld = &sd->fields[i];
+                if (tibyan_name_eq(sd->fields[i].name, s->name)) fld = &sd->fields[i];
             if (!fld)
                 tibyan_error(s->file, s->line, "حقل غير موجود في البنية",
                              "تأكد من اسم الحقل");
@@ -748,7 +749,7 @@ void typecheck_program(Program *prog) {
     }
     for (Func *f = prog->funcs; f; f = f->next) {
         for (Func *g = f->next; g; g = g->next) {
-            if (strcmp(f->name, g->name) == 0) {
+            if (tibyan_name_eq(f->name, g->name)) {
                 char msg[256];
                 snprintf(msg, sizeof msg, "الدالة %s معرّفة مرتين", f->name);
                 tibyan_error(g->file, g->line, msg, "احذف أحد التعريفين أو غيّر اسم أحدهما");

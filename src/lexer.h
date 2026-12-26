@@ -46,4 +46,9 @@ void tibyan_legacy_reset(void);
 bool tibyan_legacy_used(const char **file, int *line, const char **what);
 const char *token_kind_ar(TokenKind k);
 
+/* توحيد الاسم: بلا همزات ولا تشكيل، للمقارنة فقط */
+void tibyan_norm_ar(const char *in, char *out, size_t cap);
+/* مقارنة أسماء بلا همزات ولا تشكيل */
+bool tibyan_name_eq(const char *a, const char *b);
+
 #endif
