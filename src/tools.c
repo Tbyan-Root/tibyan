@@ -84,8 +84,8 @@ static char *trim_dup(const char *s) {
 /* ================= المنسّق tibyan fmt =================
    حتمي ومتطابق عند التكرار (idempotent)، يحفظ التعليقات، ولا يغيّر
    المعنى: تنسيق برامج الاختبار يعطي الناتج نفسه بايتًا ببايت.
-   القواعد: جملة في كل سطر، مسافة بادئة مسافتان، مسافة حول العوامل
-   الثنائية، لا مسافات زائدة في آخر السطر، أقواس إغلاق متحاذية،
+   القواعد: جملة في كل سطر، مسافة بادئة ٤ مسافات بلا أقواس معقوفة
+   للكتل (تتحول الصيغة القديمة إليها)، مسافة حول العوامل الثنائية،
    الأسماء العربية كما هي، والأرقام تُكتب عربية مشرققية بفاصلة ٫. */
 typedef enum { FT_IDENT, FT_NUM, FT_STR, FT_COMMENT, FT_OP } FTokKind;
 typedef struct {
@@ -93,8 +93,11 @@ typedef struct {
     char *text;
     int line;
     bool blank_before;
+    int level; /* مستوى المسافة البادئة لأول رمز في السطر، أو -1 */
 } FTok;
 typedef struct { FTok *toks; size_t n, cap; } FTokList;
+static int ftok_level_next = -1;
+static int ftok_bracket_depth = 0;
 static void ftok_push(FTokList *l, FTokKind k, const char *text, size_t n,
                       int line, bool blank) {
     if (l->n == l->cap) {
@@ -105,6 +108,15 @@ static void ftok_push(FTokList *l, FTokKind k, const char *text, size_t n,
     l->toks[l->n].text = tibyan_xstrndup(text, n);
     l->toks[l->n].line = line;
     l->toks[l->n].blank_before = blank;
+    l->toks[l->n].level = ftok_level_next;
+    ftok_level_next = -1;
+    if (k == FT_OP && n == 1 &&
+        (text[0] == '(' || text[0] == '[' || text[0] == '{'))
+        ftok_bracket_depth++;
+    else if (k == FT_OP && n == 1 &&
+             (text[0] == ')' || text[0] == ']' || text[0] == '}')) {
+        if (ftok_bracket_depth > 0) ftok_bracket_depth--;
+    }
     l->n++;
 }
 static bool is_ar_digit_at(const unsigned char *s, size_t i) {
@@ -138,11 +150,46 @@ static bool fmt_scan(const char *src, FTokList *out) {
     const unsigned char *s = (const unsigned char *)src;
     size_t i = 0;
     int line = 1, newlines = 0;
+    ftok_level_next = -1;
+    ftok_bracket_depth = 0;
+    int indent_stack[128]; int indent_sp = 0;
+    indent_stack[0] = 0;
+    bool line_start = true;
+    int line_col = 0;
     if (s[0] == 0xEF && s[1] == 0xBB && s[2] == 0xBF) i = 3;
     while (s[i]) {
         unsigned char c = s[i];
-        if (c == '\n') { line++; newlines++; i++; continue; }
-        if (c == ' ' || c == '\t' || c == '\r') { i++; continue; }
+        if (c == '\n') {
+            line++; newlines++; i++;
+            line_start = true; line_col = 0;
+            continue;
+        }
+        if (c == ' ' || c == '\t' || c == '\r') {
+            if (line_start) {
+                if (c == '\t') line_col += 4 - (line_col % 4);
+                else if (c == ' ') line_col++;
+            }
+            i++; continue;
+        }
+        if (line_start) {
+            bool comment = c == '#' || (c == '/' && s[i+1] == '/') ||
+                           (c == '/' && s[i+1] == '*');
+            if (ftok_bracket_depth == 0 && !comment) {
+                if (line_col > indent_stack[indent_sp]) {
+                    if (indent_sp + 1 < 128)
+                        indent_stack[++indent_sp] = line_col;
+                } else {
+                    while (indent_sp > 0 && line_col < indent_stack[indent_sp])
+                        indent_sp--;
+                }
+                ftok_level_next = indent_sp;
+            } else if (comment && ftok_bracket_depth == 0) {
+                /* التعليق بمستوى مسافته هو، لا بمستوى الكتلة قبله */
+                ftok_level_next = line_col / 4;
+            }
+            line_start = false;
+            line_col = 0;
+        }
         bool blank = newlines >= 2;
         newlines = 0;
         int tok_line = line;
@@ -275,7 +322,7 @@ static bool is_stmt_starter(const FTok *t) {
     if (t->kind != FT_IDENT) return false;
     static const char *kw[] = {
         "متغير", "ثابت", "دالة", "خارجي", "بنية", "تعداد", "استورد",
-        "اطبع", "اكتب", "لو", "طالما", "افعل", "لكل", "اختر", "حاول",
+        "اطبع", "اعرض", "اكتب", "لو", "طالما", "بينما", "افعل", "كرّر", "كرر", "لكل", "اختر", "طابق", "حاول", "عرّف", "عرف", "سجل", "خيارات", "اجلب", "أعِد", "اعد", "توقف", "تابع", "مرّر", "مرر",
         "أرجع", "ارجع", "كسر", "استمر", NULL
     };
     for (int i = 0; kw[i]; i++) if (strcmp(t->text, kw[i]) == 0) return true;
@@ -284,10 +331,10 @@ static bool is_stmt_starter(const FTok *t) {
 static bool is_keyword(const FTok *t) {
     if (t->kind != FT_IDENT) return false;
     static const char *kw[] = {
-        "متغير", "ثابت", "دالة", "خارجي", "بنية", "تعداد", "استورد",
-        "اطبع", "اكتب", "لو", "وإلا", "والا", "طالما", "افعل", "لكل", "في",
-        "اختر", "حالة", "افتراضي", "حاول", "التقط", "أرجع", "ارجع", "كسر",
-        "استمر", "خطوة", "صحيح", "عشري", "منطقي", "فراغ", "نص", "قائمة",
+        "متغير", "ثابت", "دالة", "عرّف", "عرف", "خارجي", "بنية", "سجل", "تعداد", "خيارات", "استورد", "اجلب",
+        "اطبع", "اعرض", "اكتب", "لو", "إذا", "اذا", "وإلا", "والا", "طالما", "بينما", "افعل", "كرّر", "كرر", "لكل", "في",
+        "اختر", "طابق", "حالة", "عندما", "افتراضي", "غير_ذلك", "حاول", "التقط", "عند_حدوث_خطأ", "أرجع", "ارجع", "أعِد", "اعد", "كسر", "توقف", "اخرج",
+        "استمر", "تابع", "مرّر", "مرر", "تخطى", "خطوة", "لا_شيء", "فارغ", "صحيح", "عشري", "منطقي", "فراغ", "نص", "قائمة",
         "قاموس", "أي", "صح", "خطأ", "خطا", "عدم", "و", "أو", "او", "ليس",
         NULL
     };
@@ -306,17 +353,191 @@ static bool can_end_stmt(const FTok *t) {
 typedef enum { BR_BLOCK, BR_MAP, BR_DECL, BR_SWITCH } BraceKind;
 typedef struct { BraceKind kind; int indent; } BraceInfo;
 
+/* تحويل الثلاثي القديم «شرط ؟ قيمة : أخرى» إلى «قيمة إذا شرط وإلا أخرى»
+   بإعادة ترتيب الرموز، مع تداخل في أي جزء. */
+static bool fmt_boundary(const FTok *t) {
+    static const char *b[] = {
+        "=", "+=", "-=", "*=", "/=", "%=", "،", "(", "[", "{", "}", ";",
+        "أرجع", "ارجع", "أعِد", "اعد", "اطبع", "اعرض", "اكتب", "لو",
+        "طالما", "بينما", "لكل", "اختر", "طابق", "حالة", "عندما",
+        "وإلا", "والا", "إذا", "اذا", ":", NULL
+    };
+    for (int i = 0; b[i]; i++) if (tok_is(t, b[i])) return true;
+    return false;
+}
+static void fmt_ternary_range(FTokList *l, size_t *order, bool *skip,
+                              bool *ternary_colon, size_t lo, size_t hi) {
+    int depth = 0;
+    size_t q = hi;
+    for (size_t i = lo; i < hi; i++) {
+        FTok *tk = &l->toks[order[i]];
+        if (skip[order[i]]) continue;
+        if (tok_is(tk, "(") || tok_is(tk, "[") || tok_is(tk, "{")) depth++;
+        else if (tok_is(tk, ")") || tok_is(tk, "]") || tok_is(tk, "}")) depth--;
+        else if (tok_is(tk, "?")) { q = i; break; }
+    }
+    if (q == hi) return;
+    /* بداية الشرط: رجوعًا حتى حدّ جملة/تعبير */
+    size_t cond = q;
+    depth = 0;
+    while (cond > lo) {
+        FTok *tk = &l->toks[order[cond - 1]];
+        if (skip[order[cond - 1]]) { cond--; continue; }
+        if (tok_is(tk, ")") || tok_is(tk, "]") || tok_is(tk, "}")) depth++;
+        else if (tok_is(tk, "(") || tok_is(tk, "[") || tok_is(tk, "{")) {
+            if (depth == 0) break;
+            depth--;
+        } else if (depth == 0 && fmt_boundary(tk)) break;
+        cond--;
+    }
+    /* النقطة المطابقة ونهاية فرع «وإلا» */
+    size_t colon = hi;
+    depth = 0;
+    int nested = 0;
+    for (size_t i = q + 1; i < hi; i++) {
+        FTok *tk = &l->toks[order[i]];
+        if (skip[order[i]]) continue;
+        if (tok_is(tk, "(") || tok_is(tk, "[") || tok_is(tk, "{")) depth++;
+        else if (tok_is(tk, ")") || tok_is(tk, "]") || tok_is(tk, "}")) {
+            if (depth == 0) break;
+            depth--;
+        } else if (depth == 0 && tok_is(tk, "?")) nested++;
+        else if (depth == 0 && tok_is(tk, ":") && nested == 0) {
+            colon = i; break;
+        } else if (depth == 0 && tok_is(tk, ":") && nested > 0) nested--;
+    }
+    if (colon == hi) return;
+    size_t end = colon + 1;
+    depth = 0; nested = 0;
+    while (end < hi) {
+        FTok *tk = &l->toks[order[end]];
+        if (skip[order[end]]) { end++; continue; }
+        if (tok_is(tk, "(") || tok_is(tk, "[") || tok_is(tk, "{")) depth++;
+        else if (tok_is(tk, ")") || tok_is(tk, "]") || tok_is(tk, "}")) {
+            if (depth == 0) break;
+            depth--;
+        } else if (depth == 0 && tok_is(tk, "?")) nested++;
+        else if (depth == 0 && tok_is(tk, ":") && nested > 0) nested--;
+        else if (depth == 0 && nested == 0 &&
+                 (tok_is(tk, "،") || tok_is(tk, ";") ||
+                  tok_is(tk, "وإلا") || tok_is(tk, "والا") ||
+                  tok_is(tk, "التقط") || tok_is(tk, "حالة") ||
+                  tok_is(tk, "عندما")))
+            break;
+        else if (depth == 0 && nested == 0 && end > colon + 1) {
+            const FTok *pv = &l->toks[order[end - 1]];
+            if (tk->line != pv->line && can_end_stmt(pv) &&
+                (is_stmt_starter(tk) || tk->kind == FT_IDENT))
+                break;
+        }
+        end++;
+    }
+    ternary_colon[order[colon]] = true;
+    /* الأجزاء الداخلية أولًا، ثم تدوير المقاطع */
+    fmt_ternary_range(l, order, skip, ternary_colon, cond, q);
+    fmt_ternary_range(l, order, skip, ternary_colon, q + 1, colon);
+    fmt_ternary_range(l, order, skip, ternary_colon, colon + 1, end);
+    size_t total = end - cond;
+    size_t *tmp = tibyan_xmalloc((total ? total : 1) * sizeof(size_t));
+    size_t w = 0;
+    for (size_t i = q + 1; i < colon; i++) tmp[w++] = order[i];
+    tmp[w++] = order[q];
+    for (size_t i = cond; i < q; i++) tmp[w++] = order[i];
+    tmp[w++] = order[colon];
+    for (size_t i = colon + 1; i < end; i++) tmp[w++] = order[i];
+    memcpy(order + cond, tmp, total * sizeof(size_t));
+    tibyan_xfree(tmp);
+    /* ثلاثي آخر بعد هذا في النطاق نفسه */
+    fmt_ternary_range(l, order, skip, ternary_colon, end, hi);
+}
+
 static char *fmt_print(FTokList *l) {
+    /* رموز تُحذف في السطح الجديد: -> وأقواس الشرط/الطباعة و«متغير»
+       قبل إسناد مستنتج. وأنواع الأقواس المعقوفة تُحسب مسبقًا. */
+    bool *skip = tibyan_xmalloc((l->n ? l->n : 1) * sizeof(bool));
+    BraceKind *brace_kind = tibyan_xmalloc((l->n ? l->n : 1) * sizeof(BraceKind));
+    bool *ternary_colon = tibyan_xmalloc((l->n ? l->n : 1) * sizeof(bool));
+    for (size_t i = 0; i < l->n; i++) {
+        skip[i] = false; brace_kind[i] = BR_MAP; ternary_colon[i] = false;
+    }
+    {
+        bool pend_sw = false, pend_decl = false;
+        int par = 0;
+        BraceKind stack[128]; int sp = 0;
+        for (size_t i = 0; i < l->n; i++) {
+            FTok *tk = &l->toks[i];
+            if (tok_is(tk, "->")) skip[i] = true;
+            if (tok_is(tk, "متغير") && i + 2 < l->n &&
+                l->toks[i+1].kind == FT_IDENT && tok_is(&l->toks[i+2], "="))
+                skip[i] = true;
+            if ((tok_is(tk, "اطبع") || tok_is(tk, "اعرض") || tok_is(tk, "اكتب") ||
+                 tok_is(tk, "لو") || tok_is(tk, "طالما") || tok_is(tk, "بينما") ||
+                 tok_is(tk, "اختر") || tok_is(tk, "طابق") || tok_is(tk, "التقط") ||
+                 tok_is(tk, "عند_حدوث_خطأ")) &&
+                i + 1 < l->n && tok_is(&l->toks[i+1], "(")) {
+                int depth = 0; size_t j = i + 1;
+                for (; j < l->n; j++) {
+                    if (tok_is(&l->toks[j], "(")) depth++;
+                    else if (tok_is(&l->toks[j], ")") && --depth == 0) break;
+                }
+                if (j < l->n) { skip[i+1] = true; skip[j] = true; }
+            }
+            if (tok_is(tk, "اختر") || tok_is(tk, "طابق")) pend_sw = true;
+            if (tok_is(tk, "بنية") || tok_is(tk, "سجل") ||
+                tok_is(tk, "تعداد") || tok_is(tk, "خيارات")) pend_decl = true;
+            if (tok_is(tk, "(")) par++;
+            else if (tok_is(tk, ")")) { if (par > 0) par--; }
+            else if (tok_is(tk, ":") && par == 0) pend_sw = pend_decl = false;
+            else if (tok_is(tk, "{")) {
+                const FTok *pv = i ? &l->toks[i-1] : NULL;
+                bool map_ctx = !pv || tok_is(pv, "=") || tok_is(pv, "(") ||
+                    tok_is(pv, "،") || tok_is(pv, "[") || tok_is(pv, ":") ||
+                    tok_is(pv, "?") || tok_is(pv, "أرجع") || tok_is(pv, "ارجع") ||
+                    tok_is(pv, "+") || tok_is(pv, "-") || tok_is(pv, "*") ||
+                    tok_is(pv, "/") || tok_is(pv, "%") || tok_is(pv, "==") ||
+                    tok_is(pv, "!=") || tok_is(pv, "&&") || tok_is(pv, "||") ||
+                    tok_is(pv, "و") || tok_is(pv, "أو");
+                BraceKind kind;
+                if (pend_sw && par == 0) kind = BR_SWITCH;
+                else if (pend_decl && par == 0) kind = BR_DECL;
+                else if (map_ctx) kind = BR_MAP;
+                else kind = BR_BLOCK;
+                /* بنية/اختر فارغة تبقى بالأقواس: لا مرّر صالحة فيها */
+                if ((kind == BR_DECL || kind == BR_SWITCH) && i + 1 < l->n &&
+                    tok_is(&l->toks[i+1], "}"))
+                    kind = BR_MAP;
+                pend_sw = pend_decl = false;
+                brace_kind[i] = kind;
+                if (sp < 128) stack[sp++] = kind;
+            } else if (tok_is(tk, "}")) {
+                brace_kind[i] = sp ? stack[--sp] : BR_BLOCK;
+            }
+        }
+    }
+    size_t *order = tibyan_xmalloc((l->n ? l->n : 1) * sizeof(size_t));
+    for (size_t i = 0; i < l->n; i++) order[i] = i;
+    fmt_ternary_range(l, order, skip, ternary_colon, 0, l->n);
     StrBuf out = {0};
     int indent = 0, paren = 0, bracket = 0, ternary = 0;
     BraceInfo braces[128];
     int brace_sp = 0;
     bool line_start = true;
-    bool pending_switch = false, pending_decl = false;
     const FTok *prev = NULL, *prevprev = NULL;
-    for (size_t ti = 0; ti < l->n; ti++) {
+    for (size_t oi = 0; oi < l->n; oi++) {
+        size_t ti = order[oi];
         FTok *t = &l->toks[ti];
+        if (skip[ti]) continue;
         if (tok_is(t, ";")) continue; /* جملة في سطر، لا حاجة لفاصلة منقوطة */
+        if (tok_is(t, "}") && brace_kind[ti] != BR_MAP) {
+            /* إغلاق كتلة قديمة: لا سطر ولا مسافات، فقط رجوع مستوى */
+            if (brace_sp > 0) {
+                brace_sp--;
+                indent = braces[brace_sp].indent;
+            }
+            if (!line_start) { sb_putc(&out, '\n'); line_start = true; }
+            prevprev = prev; prev = t;
+            continue;
+        }
         BraceKind cur_brace = brace_sp ? braces[brace_sp-1].kind : BR_BLOCK;
         bool in_block = brace_sp == 0 || cur_brace == BR_BLOCK ||
                         cur_brace == BR_SWITCH;
@@ -332,7 +553,8 @@ static char *fmt_print(FTokList *l) {
                 if (t->blank_before && out.len > 0 &&
                     !(out.len >= 2 && out.buf[out.len-2] == '\n'))
                     sb_putc(&out, '\n');
-                for (int k = 0; k < indent; k++) sb_puts(&out, "  ");
+                for (int k = 0; k < (t->level >= 0 ? t->level : indent); k++)
+                    sb_puts(&out, "    ");
                 sb_puts(&out, t->text);
                 sb_putc(&out, '\n');
                 line_start = true;
@@ -347,9 +569,22 @@ static char *fmt_print(FTokList *l) {
             else if ((tok_is(t, "حالة") || tok_is(t, "افتراضي")) &&
                      cur_brace == BR_SWITCH)
                 newline = true;
+            else if (paren == 0 && bracket == 0 && cur_brace != BR_MAP &&
+                     t->line != prev->line &&
+                     (can_end_stmt(prev) || tok_is(prev, ":") ||
+                      prev->kind == FT_IDENT || prev->kind == FT_NUM ||
+                      prev->kind == FT_STR ||
+                      tok_is(t, "وإلا") || tok_is(t, "والا") ||
+                      tok_is(t, "التقط") || tok_is(t, "حالة") ||
+                      tok_is(t, "افتراضي")))
+                newline = true;
             else if (paren == 0 && bracket == 0 && in_block &&
                      can_end_stmt(prev) &&
                      (is_stmt_starter(t) || (t->kind == FT_IDENT && !is_keyword(t))) &&
+                     !(tok_is(prev, ")") && t->kind == FT_IDENT &&
+                       oi + 1 < l->n &&
+                       (tok_is(&l->toks[order[oi+1]], "{") ||
+                        tok_is(&l->toks[order[oi+1]], ":"))) &&
                      !tok_is(t, "وإلا") && !tok_is(t, "والا") &&
                      !tok_is(t, "التقط") &&
                      !(tok_is(t, "طالما") && tok_is(prev, "}")))
@@ -361,17 +596,36 @@ static char *fmt_print(FTokList *l) {
             ternary = 0;
         }
         if (line_start) {
-            if (t->blank_before && out.len > 0 &&
+            /* سطر فارغ واحد بين تصريحات المستوى الأعلى، ولا فراغ
+               قبل وإلا/التقط/حالة، ولا فراغات في آخر سطر أبدًا */
+            bool top_decl = indent == 0 && t->level <= 0 &&
+                (tok_is(t, "دالة") || tok_is(t, "عرّف") || tok_is(t, "عرف") ||
+                 tok_is(t, "بنية") || tok_is(t, "سجل") || tok_is(t, "تعداد") ||
+                 tok_is(t, "خيارات") || tok_is(t, "ثابت") ||
+                 tok_is(t, "خارجي"));
+            bool want_blank = t->blank_before;
+            if (tok_is(t, "وإلا") || tok_is(t, "والا") ||
+                tok_is(t, "التقط") || tok_is(t, "عند_حدوث_خطأ") ||
+                tok_is(t, "حالة") || tok_is(t, "عندما") ||
+                tok_is(t, "افتراضي") || tok_is(t, "غير_ذلك"))
+                want_blank = false;
+            if (prev && tok_is(prev, "}")) want_blank = top_decl;
+            if (top_decl && prev && prev->kind != FT_COMMENT)
+                want_blank = true;
+            if (want_blank && out.len > 0 &&
                 !(out.len >= 2 && out.buf[out.len-2] == '\n') &&
                 !tok_is(prev, "{"))
                 sb_putc(&out, '\n');
             int use_indent = indent;
-            if (tok_is(t, "}") && brace_sp > 0)
+            if (t->level >= 0 && !tok_is(t, "}")) {
+                use_indent = t->level;
+                indent = t->level;
+            } else if (tok_is(t, "}") && brace_sp > 0)
                 use_indent = braces[brace_sp-1].indent;
             else if ((tok_is(t, "حالة") || tok_is(t, "افتراضي")) &&
                      cur_brace == BR_SWITCH)
                 use_indent = braces[brace_sp-1].indent + 1;
-            for (int k = 0; k < use_indent; k++) sb_puts(&out, "  ");
+            for (int k = 0; k < use_indent; k++) sb_puts(&out, "    ");
             line_start = false;
         } else if (prev) {
             /* مسافة بين رمزَين على السطر نفسه */
@@ -381,8 +635,10 @@ static char *fmt_print(FTokList *l) {
                               !can_end_stmt(prevprev);
             if (tok_is(t, "،") || tok_is(t, ")") || tok_is(t, "]") ||
                 tok_is(t, ".") || tok_is(t, "..") ||
-                tok_is(t, "++") || tok_is(t, "--"))
+                (tok_is(t, "}") && brace_kind[ti] != BR_MAP))
                 space = false;
+            else if (tok_is(t, "{") && brace_kind[ti] != BR_MAP)
+                space = false; /* كتلة: النقطتان تلتصقان بما قبلهما */
             else if (tok_is(t, ":") && ternary == 0)
                 space = false;
             else if (tok_is(prev, "(") || tok_is(prev, "[") ||
@@ -403,10 +659,26 @@ static char *fmt_print(FTokList *l) {
                 space = false;
             if (space) sb_putc(&out, ' ');
         }
-        sb_puts(&out, t->text);
+        {
+    bool suppress = (tok_is(t, "}") && brace_kind[ti] != BR_MAP) ||
+        (tok_is(t, "،") && cur_brace == BR_DECL);
+    if (!suppress) {
+        const char *txt = t->text;
+        if (tok_is(t, "{") && brace_kind[ti] != BR_MAP) {
+            const FTok *next = oi + 1 < l->n ? &l->toks[order[oi+1]] : NULL;
+            txt = (next && tok_is(next, "}")) ? ": مرّر" : ":";
+        } else if (tok_is(t, "?")) txt = "إذا";
+        else if (tok_is(t, ":") && ternary_colon[ti]) txt = "وإلا";
+        else if (tok_is(t, "&&")) txt = "و";
+        else if (tok_is(t, "||")) txt = "أو";
+        else if (tok_is(t, "!")) txt = "ليس";
+        else if (tok_is(t, "++") && can_end_stmt(prev)) txt = "+= ١";
+        else if (tok_is(t, "--") && can_end_stmt(prev)) txt = "-= ١";
+        else if (t->kind == FT_STR && txt[0] == '$') txt++;
+        sb_puts(&out, txt);
+    }
+}
         /* تحديث الحالة */
-        if (tok_is(t, "اختر")) pending_switch = true;
-        if (tok_is(t, "بنية") || tok_is(t, "تعداد")) pending_decl = true;
         if (tok_is(t, "(")) paren++;
         else if (tok_is(t, ")")) { if (paren > 0) paren--; }
         else if (tok_is(t, "[")) bracket++;
@@ -415,25 +687,13 @@ static char *fmt_print(FTokList *l) {
         else if (tok_is(t, ":") && ternary > 0) ternary--;
         else if (tok_is(t, "،")) ternary = 0;
         if (tok_is(t, "{")) {
-            BraceKind kind;
-            bool map_ctx = !prev || tok_is(prev, "=") || tok_is(prev, "(") ||
-                tok_is(prev, "،") || tok_is(prev, "[") || tok_is(prev, ":") ||
-                tok_is(prev, "?") || tok_is(prev, "أرجع") ||
-                tok_is(prev, "ارجع") || tok_is(prev, "+") || tok_is(prev, "-") ||
-                tok_is(prev, "*") || tok_is(prev, "/") || tok_is(prev, "%") ||
-                tok_is(prev, "==") || tok_is(prev, "!=") ||
-                tok_is(prev, "&&") || tok_is(prev, "||");
-            if (pending_switch && paren == 0) kind = BR_SWITCH;
-            else if (pending_decl && paren == 0) kind = BR_DECL;
-            else if (map_ctx) kind = BR_MAP;
-            else kind = BR_BLOCK;
-            pending_switch = pending_decl = false;
+            BraceKind kind = brace_kind[ti];
             if (brace_sp < 128) {
                 braces[brace_sp].kind = kind;
                 braces[brace_sp].indent = indent;
                 brace_sp++;
             }
-            if (kind == BR_BLOCK || kind == BR_SWITCH) {
+            if (kind != BR_MAP) {
                 indent++;
                 sb_putc(&out, '\n');
                 line_start = true;
@@ -441,27 +701,21 @@ static char *fmt_print(FTokList *l) {
             }
         } else if (tok_is(t, "}")) {
             BraceKind kind = brace_sp ? braces[--brace_sp].kind : BR_BLOCK;
-            if (kind == BR_BLOCK || kind == BR_SWITCH) {
-                indent = brace_sp ? braces[brace_sp].indent : 0;
-                /* وإلا/التقط/طالما (افعل) تلحق على السطر نفسه */
-                const FTok *next = NULL;
-                for (size_t k = ti + 1; k < l->n; k++) {
-                    if (tok_is(&l->toks[k], ";")) continue;
-                    next = &l->toks[k];
-                    break;
-                }
-                if (!next || !(tok_is(next, "وإلا") || tok_is(next, "والا") ||
-                               tok_is(next, "التقط") || tok_is(next, "طالما"))) {
-                    sb_putc(&out, '\n');
-                    line_start = true;
-                }
+            if (kind != BR_MAP) {
+                indent = braces[brace_sp].indent;
+                sb_putc(&out, '\n');
+                line_start = true;
             }
+        } else if (tok_is(t, "،") && cur_brace == BR_DECL) {
+            indent = braces[brace_sp-1].indent + 1;
+            sb_putc(&out, '\n');
+            line_start = true;
         } else if (tok_is(t, ":") && cur_brace == BR_SWITCH &&
                    ternary == 0 && prev &&
                    (tok_is(prevprev, "حالة") || tok_is(prev, "افتراضي") ||
                     can_end_stmt(prev))) {
             /* جسم الحالة في سطور أعمق */
-            const FTok *next = ti + 1 < l->n ? &l->toks[ti+1] : NULL;
+            const FTok *next = oi + 1 < l->n ? &l->toks[order[oi+1]] : NULL;
             if (next && !tok_is(next, "حالة") && !tok_is(next, "افتراضي") &&
                 !tok_is(next, "}")) {
                 indent = braces[brace_sp-1].indent + 2;
@@ -478,26 +732,78 @@ static char *fmt_print(FTokList *l) {
     /* سطر جديد واحد في النهاية، بلا أسطر فارغة زائدة */
     while (out.len > 0 && out.buf[out.len-1] == '\n') out.buf[--out.len] = 0;
     if (out.len > 0) sb_putc(&out, '\n');
+    tibyan_xfree(skip);
+    tibyan_xfree(brace_kind);
+    tibyan_xfree(ternary_colon);
+    tibyan_xfree(order);
     return sb_finish(&out);
 }
 static void ftok_free(FTokList *l) {
     for (size_t i = 0; i < l->n; i++) tibyan_xfree(l->toks[i].text);
     tibyan_xfree(l->toks);
 }
+/* أرقام عربية في تقارير الأدوات */
+static void ar_num(char *dst, size_t cap, size_t n) {
+    static const char *d[] = {"٠","١","٢","٣","٤","٥","٦","٧","٨","٩"};
+    char tmp[32]; int k = 0;
+    if (n == 0) tmp[k++] = '0';
+    while (n) { tmp[k++] = (char)('0' + n % 10); n /= 10; }
+    dst[0] = 0;
+    while (k--) strncat(dst, d[tmp[k] - '0'], cap - strlen(dst) - 1);
+}
+/* تقرير بكل سطر سيغيّره المنسّق، دون إعادة كتابة الملف.
+   يعيد عدد الأسطر المختلفة. */
+static int fmt_diff_report(const char *path, const char *src,
+                           const char *formatted) {
+    if (strcmp(src, formatted) == 0) return 0;
+    int diffs = 0;
+    const char *a = src, *b = formatted;
+    size_t line = 1;
+    fprintf(stderr, "المنسّق سيغيّر في «%s»:\n", path);
+    while (*a || *b) {
+        const char *ae = strchr(a, '\n'); if (!ae) ae = a + strlen(a);
+        const char *be = strchr(b, '\n'); if (!be) be = b + strlen(b);
+        size_t al = (size_t)(ae - a), bl = (size_t)(be - b);
+        if (al != bl || strncmp(a, b, al) != 0) {
+            char num[64]; ar_num(num, sizeof num, line);
+            fprintf(stderr, "  السطر %s: %.*s\n", num, (int)al, a);
+            diffs++;
+        }
+        a = *ae ? ae + 1 : ae;
+        b = *be ? be + 1 : be;
+        line++;
+        if (!*a && !*b) break;
+    }
+    fprintf(stderr, "الإصلاح: شغّل tibyan fmt %s\n", path);
+    return diffs;
+}
+int tool_fmt_check_report(const char *path) {
+    char *src = read_file_raw(path);
+    if (!src) return 0;
+    FTokList l = {0};
+    if (!fmt_scan(src, &l)) { ftok_free(&l); tibyan_xfree(src); return 0; }
+    char *formatted = fmt_print(&l);
+    ftok_free(&l);
+    int diffs = fmt_diff_report(path, src, formatted);
+    tibyan_xfree(formatted);
+    tibyan_xfree(src);
+    return diffs ? 1 : 0;
+}
 int tool_fmt(int argc, char **argv) {
     const char *path = NULL;
-    bool check = false, to_stdout = false;
+    bool check = false, to_stdout = false, from_braces = false;
     for (int i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--check") == 0) check = true;
         else if (strcmp(argv[i], "--stdout") == 0) to_stdout = true;
+        else if (strcmp(argv[i], "--from-braces") == 0) from_braces = true;
         else if (argv[i][0] != '-' && !path) path = argv[i];
         else {
-            tool_error("خيار غير معروف في fmt", "استخدم: tibyan fmt <ملف.tbn> [--check|--stdout]");
+            tool_error("خيار غير معروف في fmt", "استخدم: tibyan fmt [--from-braces] <ملف.tbn> [--check|--stdout]");
             return 1;
         }
     }
     if (!path) {
-        tool_error("fmt يحتاج ملفًا", "استخدم: tibyan fmt <ملف.tbn> [--check|--stdout]");
+        tool_error("fmt يحتاج ملفًا", "استخدم: tibyan fmt [--from-braces] <ملف.tbn> [--check|--stdout]");
         return 1;
     }
     char *src = read_file_raw(path);
@@ -510,6 +816,33 @@ int tool_fmt(int argc, char **argv) {
     /* لا ننسّق ملفًا لا يصحّ نحويًا، ولا نمسّه عند الخطأ */
     tibyan_arena_begin();
     TokenList toks = lex_source(tibyan_xstrdup(path), tibyan_xstrdup(src));
+    if (from_braces) {
+        /* رفض الغموض: خلط كتل مسافة وكتل أقواس في ملف واحد لا يُحوَّل
+           تلقائيًا، لأن حدّ كل كتلة يصير موضع تخمين */
+        bool has_indent = false, has_brace_block = false;
+        for (size_t i = 0; i < toks.n; i++) {
+            if (toks.toks[i].kind == TK_INDENT) has_indent = true;
+            if (toks.toks[i].kind == TK_LBRACE && i > 0) {
+                TokenKind prev = toks.toks[i-1].kind;
+                if (prev != TK_ASSIGN && prev != TK_RETURN &&
+                    prev != TK_PRINT && prev != TK_COMMA &&
+                    prev != TK_LPAREN && prev != TK_LBRACKET &&
+                    prev != TK_COLON && prev != TK_PLUS &&
+                    prev != TK_LBRACE)
+                    has_brace_block = true;
+            }
+        }
+        if (has_indent && has_brace_block) {
+            fprintf(stderr,
+                "رفض التحويل في «%s»: الملف يخلط كتل مسافة بادئة وكتل "
+                "أقواس معقوفة، فحدود الكتل غامضة\n"
+                "الإصلاح: حوّل كل كتلة يدويًا إلى المسافة البادئة، أو "
+                "افصل الصيغتين في ملفين ثم أعد المحاولة\n", path);
+            tibyan_arena_end();
+            tibyan_xfree(src);
+            return 1;
+        }
+    }
     (void)parse_tokens(toks);
     tibyan_arena_end();
     FTokList l = {0};
@@ -531,11 +864,7 @@ int tool_fmt(int argc, char **argv) {
     if (to_stdout) {
         fputs(formatted, stdout);
     } else if (check) {
-        if (strcmp(src, formatted) != 0) {
-            fprintf(stderr, "غير منسّق: %s\nالإصلاح: شغّل tibyan fmt %s\n",
-                    path, path);
-            rc = 1;
-        }
+        if (fmt_diff_report(path, src, formatted)) rc = 1;
     } else if (strcmp(src, formatted) != 0) {
         if (!write_file_raw(path, formatted)) {
             tool_error("تعذّر كتابة الملف المنسّق", "تأكد من صلاحيات الكتابة");

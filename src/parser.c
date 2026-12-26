@@ -40,6 +40,8 @@ static void parse_error(Parser *p, const char *file, int line,
 static bool at_stmt_boundary(Parser *p) {
     switch (p->toks[p->pos].kind) {
     case TK_EOF: case TK_SEMI: case TK_RBRACE:
+    case TK_NEWLINE: case TK_INDENT: case TK_DEDENT:
+    case TK_ELSE: case TK_CATCH: case TK_CASE: case TK_DEFAULT:
     case TK_VAR: case TK_CONST: case TK_FUNC: case TK_EXTERN:
     case TK_STRUCT: case TK_ENUM: case TK_IMPORT:
     case TK_PRINT: case TK_WRITE: case TK_IF: case TK_WHILE:
@@ -52,11 +54,15 @@ static bool at_stmt_boundary(Parser *p) {
 static void synchronize(Parser *p) {
     size_t start = p->pos;
     while (!at_stmt_boundary(p)) p->pos++;
-    if (p->toks[p->pos].kind == TK_SEMI) p->pos++;
+    if (p->toks[p->pos].kind == TK_SEMI ||
+        p->toks[p->pos].kind == TK_NEWLINE) p->pos++;
     /* تقدّم مضمون: خطأ عند حدّ نفسه لا يعلّقنا، إلا } يغلق الكتلة
        وEOF ينهي، وكلمة البداية تستهلكها الجملة التالية */
-    if (p->pos == start && p->toks[p->pos].kind == TK_RBRACE && !p->recover->prev)
-        p->pos++; /* } زائدة على المستوى الأعلى */
+    if (p->pos == start && !p->recover->prev &&
+        (p->toks[p->pos].kind == TK_RBRACE ||
+         p->toks[p->pos].kind == TK_DEDENT ||
+         p->toks[p->pos].kind == TK_INDENT))
+        p->pos++; /* رمز إغلاق زائد على المستوى الأعلى */
 }
 
 static Token *cur(Parser *p) { return &p->toks[p->pos]; }
@@ -84,7 +90,39 @@ static void enter(Parser *p, Token *t) {
                      "قسّم التعبير إلى متغيرات وسيطة أبسط");
 }
 static void leave(Parser *p) { p->depth--; }
+/* نهاية جملة: سطر جديد أو ؛ (كلاهما اختياري في الصيغة القديمة) */
+static void skip_terms(Parser *p) {
+    while (cur(p)->kind == TK_NEWLINE || cur(p)->kind == TK_SEMI) advance(p);
+}
+static bool accept_term(Parser *p) {
+    if (cur(p)->kind == TK_NEWLINE || cur(p)->kind == TK_SEMI) {
+        advance(p); return true;
+    }
+    return false;
+}
+/* وإلا/التقط قد تأتي في أول السطر التالي بعد كتلة سطر واحد */
+static bool accept_clause(Parser *p, TokenKind k) {
+    if (cur(p)->kind == k) { advance(p); return true; }
+    if (cur(p)->kind == TK_NEWLINE && p->pos + 1 < p->n &&
+        p->toks[p->pos + 1].kind == k) {
+        advance(p); advance(p); return true;
+    }
+    return false;
+}
 
+/* الصيغة القديمة بالأقواس مقبولة إصدارًا واحدًا بتحذير، ثم تُزال.
+   الأقواس في القاموس فقط هي الدائمة. */
+static const char *brace_warned_file = NULL;
+static void warn_braces(Token *t) {
+    if (brace_warned_file == t->file) return;
+    brace_warned_file = t->file;
+    char ln[64];
+    tibyan_arabic_number(t->line, ln, sizeof ln);
+    fprintf(stderr,
+        "تحذير في ملف «%s»، في السطر %s: كتلة بالأقواس المعقوفة صيغة قديمة\n"
+        "الإصلاح: حوّلها بالمسافة البادئة: tibyan fmt --from-braces %s\n",
+        t->file, ln, t->file);
+}
 static Expr *new_expr(ExprKind k, Token *t) {
     Expr *e = tibyan_xmalloc(sizeof *e);
     memset(e, 0, sizeof *e);
@@ -123,7 +161,10 @@ static Expr *parse_interp(Parser *p, Token *t) {
     Expr *result = NULL;
     size_t i = 0, start = 0;
     for (;;) {
-        bool at_expr = src[i] == '{' && src[i+1] != '{';
+        if ((src[i] == '{' && src[i+1] == '{') ||
+            (src[i] == '}' && src[i+1] == '}')) { i += 2; continue; }
+        bool at_expr = src[i] == '{' && src[i+1] != '{' &&
+                       src[i+1] != '"' && src[i+1] != '}' && src[i+1] != 0;
         if (src[i] == 0 || at_expr) {
             if (i > start || !result) {
                 Expr *lit = new_expr(EX_STRING, t);
@@ -184,7 +225,21 @@ static Expr *parse_primary(Parser *p) {
     case TK_DOUBLE: advance(p); e = new_expr(EX_DOUBLE, t); e->dval = t->dval; break;
     case TK_TRUE: advance(p); e = new_expr(EX_BOOL, t); e->bval = true; break;
     case TK_FALSE: advance(p); e = new_expr(EX_BOOL, t); e->bval = false; break;
-    case TK_STRING: advance(p); e = new_expr(EX_STRING, t); e->str = t->text; break;
+    case TK_STRING: {
+        advance(p);
+        /* الدمج في النص العادي: "أهلًا {اسم}" بلا أي علامة قبل النص.
+           {{ و }} قوسان حرفيان، و{"..."} نص JSON يبقى حرفيًا. */
+        bool interp = false;
+        for (const char *q = t->text; *q; q++) {
+            if ((q[0] == '{' && q[1] == '{') ||
+                (q[0] == '}' && q[1] == '}')) { interp = true; break; }
+            if (q[0] == '{' && q[1] && q[1] != '"' && q[1] != '}' &&
+                strchr(q, '}')) { interp = true; break; }
+        }
+        if (interp) e = parse_interp(p, t);
+        else { e = new_expr(EX_STRING, t); e->str = t->text; }
+        break;
+    }
     case TK_NULL: advance(p); e = new_expr(EX_NULL, t); break;
     case TK_INTERP_STRING: {
         advance(p);
@@ -341,9 +396,42 @@ static Expr *parse_add(Parser *p) {
     return parse_binary_level(p, parse_mul, k, o, 2);
 }
 static Expr *parse_cmp(Parser *p) {
-    static const TokenKind k[] = {TK_LT, TK_LE, TK_GT, TK_GE};
-    static const char *o[] = {"<", "<=", ">", ">="};
-    return parse_binary_level(p, parse_shift, k, o, 4);
+    /* مقارنة متسلسلة مثل بايثون: ١ < س < ١٠، وعضوية: س في قائمة /
+       س ليس في قاموس. الحد الأوسط المشترك يُقيَّم مرتين إن كان نداءً،
+       فالأفضل وضعه في متغير أولًا عندها. */
+    Expr *left = parse_shift(p);
+    Expr *result = NULL;
+    for (;;) {
+        const char *op = NULL;
+        Token *t = cur(p);
+        switch (t->kind) {
+        case TK_LT: op = "<"; break;
+        case TK_LE: op = "<="; break;
+        case TK_GT: op = ">"; break;
+        case TK_GE: op = ">="; break;
+        case TK_IN: op = "في"; break;
+        case TK_NOT:
+            if (p->pos + 1 < p->n && p->toks[p->pos + 1].kind == TK_IN)
+                op = "ليس_في";
+            break;
+        default: break;
+        }
+        if (!op) break;
+        advance(p);
+        if (strcmp(op, "ليس_في") == 0) advance(p);
+        Expr *right = parse_shift(p);
+        Expr *e = new_expr(EX_BINARY, t);
+        e->str = tibyan_xstrdup(op);
+        e->left = left; e->right = right;
+        if (result) {
+            Expr *both = new_expr(EX_BINARY, t);
+            both->str = tibyan_xstrdup("&&");
+            both->left = result; both->right = e;
+            result = both;
+        } else result = e;
+        left = right;
+    }
+    return result ? result : left;
 }
 static Expr *parse_eq(Parser *p);
 static Expr *parse_bitand(Parser *p) {
@@ -373,6 +461,16 @@ static Expr *parse_or(Parser *p) {
 }
 static Expr *parse_expr(Parser *p) {
     Expr *cond = parse_or(p);
+    if (cur(p)->kind == TK_IF_EXPR) {
+        /* ثلاثي عربي مثل بايثون: قيمة إذا شرط وإلا قيمة_أخرى */
+        Token *t = advance(p);
+        Expr *e = new_expr(EX_TERNARY, t);
+        e->left = parse_or(p);
+        expect(p, TK_ELSE, "اكتب «وإلا» ثم القيمة الأخرى: قيمة إذا شرط وإلا أخرى");
+        expr_add_arg(e, cond);
+        expr_add_arg(e, parse_expr(p));
+        return e;
+    }
     if (cur(p)->kind == TK_QUESTION) {
         Token *t = advance(p);
         Expr *e = new_expr(EX_TERNARY, t);
@@ -398,35 +496,87 @@ static Type parse_type_named(Parser *p, char **name_out) {
 }
 static Type parse_type(Parser *p) { return parse_type_named(p, NULL); }
 
+/* كتلة: إما مسافة بادئة مثل بايثون بعد «:» (الافتراضي الجديد)،
+   أو { ... } القديمة للتوافق، أو جملة واحدة على السطر نفسه بعد «:». */
 static Stmt *parse_block(Parser *p) {
-    Token *t = expect(p, TK_LBRACE, "افتح الكتلة بـ {");
+    Token *t = cur(p);
     enter(p, t);
     Stmt *head = NULL, **volatile tail = &head;
     Recover rec;
     rec.depth = p->depth; rec.prev = p->recover;
+    if (cur(p)->kind == TK_LBRACE) warn_braces(t);
+    if (accept(p, TK_LBRACE)) {
+        p->recover = &rec;
+        for (;;) {
+            skip_terms(p);
+            if (cur(p)->kind == TK_RBRACE) { advance(p); break; }
+            if (cur(p)->kind == TK_EOF) {
+                p->recover = rec.prev;
+                parse_error(p, t->file, t->line, "كتلة غير مغلقة",
+                             "أضف } لإغلاق الكتلة");
+            }
+            if (setjmp(rec.jb) != 0) { synchronize(p); continue; }
+            Stmt *s = parse_stmt(p);
+            *tail = s;
+            while (*tail) tail = &(*tail)->next;
+        }
+        p->recover = rec.prev;
+        leave(p);
+        return head;
+    }
+    if (!accept(p, TK_COLON)) {
+        parse_error(p, t->file, t->line,
+            "توقعت «:» ثم كتلة بمسافة بادئة",
+            "اكتب مثال: لو س > ٠:\n    اطبع س  (أو الصيغة القديمة { ... })");
+    }
+    if (accept(p, TK_NEWLINE)) {
+        if (cur(p)->kind != TK_INDENT) {
+            parse_error(p, t->file, t->line,
+                "كتلة فارغة: لا مسافة بادئة بعد «:»",
+                "زوّد مسافة بادئة (٤ مسافات) قبل أوامر الكتلة، أو اكتب «مرّر» إن قصدت كتلة فارغة");
+        }
+        advance(p);
+        p->recover = &rec;
+        for (;;) {
+            skip_terms(p);
+            if (cur(p)->kind == TK_DEDENT) { advance(p); break; }
+            if (cur(p)->kind == TK_EOF) break;
+            if (setjmp(rec.jb) != 0) { synchronize(p); continue; }
+            Stmt *s = parse_stmt(p);
+            *tail = s;
+            while (*tail) tail = &(*tail)->next;
+        }
+        p->recover = rec.prev;
+        leave(p);
+        return head;
+    }
+    /* جملة واحدة على السطر نفسه: لو س > ٠: اطبع س */
     p->recover = &rec;
-    while (cur(p)->kind != TK_RBRACE) {
-        if (cur(p)->kind == TK_EOF) {
-            p->recover = rec.prev;
-            parse_error(p, t->file, t->line, "كتلة غير مغلقة", "أضف } لإغلاق الكتلة");
-        }
-        if (setjmp(rec.jb) != 0) {
-            synchronize(p);
-            continue;
-        }
+    if (setjmp(rec.jb) == 0) {
         Stmt *s = parse_stmt(p);
         *tail = s;
-        while (*tail) tail = &(*tail)->next;
+    } else {
+        synchronize(p);
     }
     p->recover = rec.prev;
-    advance(p);
     leave(p);
     return head;
 }
 
 static Stmt *parse_stmt(Parser *p) {
+    skip_terms(p);
     Token *t = cur(p);
-    if (accept(p, TK_SEMI)) return parse_stmt(p);
+    if (t->kind == TK_INDENT) {
+        parse_error(p, t->file, t->line,
+            "مسافة زائدة: هذا المستوى يضع السطر داخل كتلة، لكن السطر قبله لم يفتح كتلة أو أغلقها",
+            "احذف ٤ مسافات ليخرج السطر من الكتلة، أو أضف «:» في آخر السطر قبله إن قصدت كتلة جديدة");
+    }
+    if (t->kind == TK_PASS) {
+        advance(p);
+        Stmt *s = new_stmt(ST_BLOCK, t);
+        accept_term(p);
+        return s;
+    }
     if (t->kind == TK_LBRACE) {
         Stmt *s = new_stmt(ST_BLOCK, t);
         s->then_body = parse_block(p);
@@ -451,37 +601,44 @@ static Stmt *parse_stmt(Parser *p) {
         else if (is_const || s->decl_type == TY_UNKNOWN)
             parse_error(p, t->file, t->line, "الثابت أو المتغير المستنتج يحتاج قيمة ابتدائية",
                          "اكتب = ثم القيمة، مثال: ثابت ط = 3.14");
-        accept(p, TK_SEMI);
+        accept_term(p);
         return s;
     }
     if (t->kind == TK_BREAK || t->kind == TK_CONTINUE) {
         advance(p);
         Stmt *s = new_stmt(t->kind == TK_BREAK ? ST_BREAK : ST_CONTINUE, t);
-        accept(p, TK_SEMI);
+        accept_term(p);
         return s;
     }
     if (t->kind == TK_PRINT || t->kind == TK_WRITE) {
         advance(p);
         Stmt *s = new_stmt(t->kind == TK_WRITE ? ST_WRITE : ST_PRINT, t);
-        expect(p, TK_LPAREN, "اكتب اطبع(القيمة)");
-        if (cur(p)->kind != TK_RPAREN) {
+        if (accept(p, TK_LPAREN)) {
+            if (cur(p)->kind != TK_RPAREN) {
+                for (;;) {
+                    stmt_add_arg(s, parse_expr(p));
+                    if (!accept(p, TK_COMMA)) break;
+                }
+            }
+            expect(p, TK_RPAREN, "أغلق قوس اطبع بـ )");
+        } else if (cur(p)->kind != TK_NEWLINE && cur(p)->kind != TK_SEMI &&
+                   cur(p)->kind != TK_DEDENT && cur(p)->kind != TK_RBRACE &&
+                   cur(p)->kind != TK_EOF) {
+            /* اطبع قيمة، قيمة — بلا أقواس مثل بايثون */
             for (;;) {
                 stmt_add_arg(s, parse_expr(p));
                 if (!accept(p, TK_COMMA)) break;
             }
         }
-        expect(p, TK_RPAREN, "أغلق قوس اطبع بـ )");
-        accept(p, TK_SEMI);
+        accept_term(p);
         return s;
     }
     if (t->kind == TK_IF) {
         advance(p);
         Stmt *s = new_stmt(ST_IF, t);
-        expect(p, TK_LPAREN, "اكتب الشرط بين قوسين: لو (الشرط) { ... }");
         s->expr = parse_expr(p);
-        expect(p, TK_RPAREN, "أغلق قوس الشرط بـ )");
         s->then_body = parse_block(p);
-        if (accept(p, TK_ELSE)) {
+        if (accept_clause(p, TK_ELSE)) {
             if (cur(p)->kind == TK_IF) s->else_body = parse_stmt(p);
             else s->else_body = parse_block(p);
         }
@@ -490,9 +647,7 @@ static Stmt *parse_stmt(Parser *p) {
     if (t->kind == TK_WHILE) {
         advance(p);
         Stmt *s = new_stmt(ST_WHILE, t);
-        expect(p, TK_LPAREN, "اكتب الشرط بين قوسين: طالما (الشرط) { ... }");
         s->expr = parse_expr(p);
-        expect(p, TK_RPAREN, "أغلق قوس الشرط بـ )");
         s->then_body = parse_block(p);
         return s;
     }
@@ -500,73 +655,94 @@ static Stmt *parse_stmt(Parser *p) {
         advance(p);
         Stmt *s = new_stmt(ST_DOWHILE, t);
         s->then_body = parse_block(p);
-        expect(p, TK_WHILE, "اكتب «طالما» بعد كتلة «افعل»");
-        expect(p, TK_LPAREN, "اكتب الشرط بين قوسين");
+        if (!accept_clause(p, TK_WHILE))
+            expect(p, TK_WHILE, "اكتب «طالما» بعد كتلة «افعل»");
         s->expr = parse_expr(p);
-        expect(p, TK_RPAREN, "أغلق قوس الشرط بـ )");
-        accept(p, TK_SEMI);
+        accept_term(p);
         return s;
     }
     if (t->kind == TK_SWITCH) {
         advance(p);
         Stmt *s = new_stmt(ST_SWITCH, t);
-        expect(p, TK_LPAREN, "اكتب قيمة «اختر» بين قوسين");
         s->expr = parse_expr(p);
-        expect(p, TK_RPAREN, "أغلق قوس «اختر» بـ )");
-        expect(p, TK_LBRACE, "افتح كتلة «اختر» بـ {");
+        bool brace = accept(p, TK_LBRACE);
+        if (brace) warn_braces(t);
+        if (!brace) {
+            expect(p, TK_COLON, "اكتب «:» بعد قيمة «اختر» ثم الحالات بمسافة بادئة");
+            expect(p, TK_NEWLINE, "اكتب كل «حالة» في سطر بمسافة بادئة بعد «اختر ...:»");
+            if (cur(p)->kind != TK_INDENT)
+                parse_error(p, t->file, t->line, "حالات «اختر» بلا مسافة بادئة",
+                             "زوّد مسافة بادئة قبل «حالة»");
+            advance(p);
+        }
         Stmt **tail = &s->then_body;
-        while (cur(p)->kind != TK_RBRACE) {
+        for (;;) {
+            skip_terms(p);
+            if (brace && cur(p)->kind == TK_RBRACE) { advance(p); break; }
+            if (!brace && cur(p)->kind == TK_DEDENT) { advance(p); break; }
             if (cur(p)->kind == TK_EOF)
-                parse_error(p, t->file, t->line, "كتلة «اختر» غير مغلقة", "أضف }");
+                parse_error(p, t->file, t->line, "كتلة «اختر» غير مغلقة",
+                             "راجع المسافة البادئة للحالات");
             Token *ct = cur(p);
             Stmt *cs = new_stmt(ST_CASE, ct);
             if (accept(p, TK_CASE)) {
                 cs->expr = parse_expr(p);
-            } else if (accept(p, TK_DEFAULT)) {
-                cs->expr = NULL;
-            } else {
+            } else if (!accept(p, TK_DEFAULT)) {
                 parse_error(p, ct->file, ct->line, "توقعت «حالة» أو «افتراضي» داخل «اختر»",
-                             "اكتب حالة قيمة: ثم الأوامر");
+                             "اكتب حالة قيمة: ثم الأوامر بمسافة أعمق");
             }
-            expect(p, TK_COLON, "اكتب : بعد قيمة الحالة");
-            Stmt **btail = &cs->then_body;
-            while (cur(p)->kind != TK_CASE && cur(p)->kind != TK_DEFAULT &&
-                   cur(p)->kind != TK_RBRACE) {
-                Stmt *bs = parse_stmt(p);
-                *btail = bs;
-                while (*btail) btail = &(*btail)->next;
+            if (brace) {
+                expect(p, TK_COLON, "اكتب : بعد قيمة الحالة");
+                Stmt **btail = &cs->then_body;
+                while (cur(p)->kind != TK_CASE && cur(p)->kind != TK_DEFAULT &&
+                       cur(p)->kind != TK_RBRACE && cur(p)->kind != TK_EOF) {
+                    skip_terms(p);
+                    if (cur(p)->kind == TK_CASE || cur(p)->kind == TK_DEFAULT ||
+                        cur(p)->kind == TK_RBRACE) break;
+                    Stmt *bs = parse_stmt(p);
+                    *btail = bs;
+                    while (*btail) btail = &(*btail)->next;
+                }
+            } else {
+                cs->then_body = parse_block(p);
             }
             *tail = cs;
             tail = &cs->next;
         }
-        advance(p);
         return s;
     }
     if (t->kind == TK_TRY) {
         advance(p);
         Stmt *s = new_stmt(ST_TRY, t);
         s->then_body = parse_block(p);
-        expect(p, TK_CATCH, "اكتب «التقط» بعد كتلة «حاول»");
-        expect(p, TK_LPAREN, "اكتب اسم متغير الخطأ بين قوسين");
-        Token *en = expect(p, TK_IDENT, "اكتب اسم متغير الخطأ");
-        s->name = en->text;
-        if (accept(p, TK_COLON)) parse_type(p);
-        expect(p, TK_RPAREN, "أغلق قوس «التقط» بـ )");
+        if (!accept_clause(p, TK_CATCH))
+            expect(p, TK_CATCH, "اكتب «التقط» بعد كتلة «حاول»");
+        s->name = tibyan_xstrdup("خطأ_محتجز");
+        if (accept(p, TK_LPAREN)) {
+            Token *en = expect(p, TK_IDENT, "اكتب اسم متغير الخطأ");
+            s->name = en->text;
+            if (accept(p, TK_COLON)) parse_type(p);
+            expect(p, TK_RPAREN, "أغلق قوس «التقط» بـ )");
+        } else if (cur(p)->kind == TK_IDENT) {
+            s->name = advance(p)->text;
+        }
         s->else_body = parse_block(p);
         return s;
     }
     if (t->kind == TK_RETURN) {
         advance(p);
         Stmt *s = new_stmt(ST_RETURN, t);
-        if (cur(p)->kind != TK_SEMI && cur(p)->kind != TK_RBRACE && cur(p)->kind != TK_EOF)
+        if (cur(p)->kind != TK_SEMI && cur(p)->kind != TK_RBRACE &&
+            cur(p)->kind != TK_NEWLINE && cur(p)->kind != TK_DEDENT &&
+            cur(p)->kind != TK_EOF)
             s->expr = parse_expr(p);
-        accept(p, TK_SEMI);
+        accept_term(p);
         return s;
     }
     if (t->kind == TK_FOREACH) {
         advance(p);
         Token *name = expect(p, TK_IDENT, "اكتب اسم عنصر التكرار بعد «لكل»");
-        expect(p, TK_IN, "اكتب «في» ثم القائمة أو المدى، مثال: لكل س في ق { ... }");
+        expect(p, TK_IN, "اكتب «في» ثم القائمة أو المدى، مثال: لكل عنصر في القائمة:");
         Stmt *s = new_stmt(ST_FOREACH, t);
         s->name = name->text;
         s->expr = parse_expr(p);
@@ -589,7 +765,7 @@ static Stmt *parse_stmt(Parser *p) {
             s->capargs = 2; s->nargs = 2;
             s->args[0] = target->left; s->args[1] = target->right;
             s->expr = parse_expr(p);
-            accept(p, TK_SEMI);
+            accept_term(p);
             return s;
         }
         p->pos = save;
@@ -605,7 +781,21 @@ static Stmt *parse_stmt(Parser *p) {
         Expr *one = new_expr(EX_INT, t); one->ival = 1;
         bin->left = v; bin->right = one;
         s->expr = bin;
-        accept(p, TK_SEMI);
+        accept_term(p);
+        return s;
+    }
+    if (t->kind == TK_IDENT && p->pos + 3 < p->n &&
+        p->toks[p->pos + 1].kind == TK_COLON &&
+        p->toks[p->pos + 2].kind == TK_TYPE &&
+        p->toks[p->pos + 3].kind == TK_ASSIGN) {
+        /* تعريف مكتوب النوع بلا كلمة زائدة: المجموع: أي = ٠ */
+        advance(p); advance(p);
+        Token *ty = advance(p); advance(p);
+        Stmt *s = new_stmt(ST_VAR, t);
+        s->name = t->text;
+        s->decl_type = ty->type;
+        s->expr = parse_expr(p);
+        accept_term(p);
         return s;
     }
     if (t->kind == TK_IDENT && p->pos + 1 < p->n) {
@@ -618,6 +808,7 @@ static Stmt *parse_stmt(Parser *p) {
             Stmt *s = new_stmt(ST_ASSIGN, t);
             s->name = t->text;
             if (nxt == TK_ASSIGN) {
+                s->maybe_decl = true;
                 s->expr = parse_expr(p);
             } else {
                 Expr *bin = new_expr(EX_BINARY, t);
@@ -628,7 +819,7 @@ static Stmt *parse_stmt(Parser *p) {
                 else { Expr *one = new_expr(EX_INT, t); one->ival = 1; bin->right = one; }
                 s->expr = bin;
             }
-            accept(p, TK_SEMI);
+            accept_term(p);
             return s;
         }
         if (nxt == TK_DOT) {
@@ -639,7 +830,7 @@ static Stmt *parse_stmt(Parser *p) {
                 s->name = target->str;
                 stmt_add_arg(s, target->left);
                 s->expr = parse_expr(p);
-                accept(p, TK_SEMI);
+                accept_term(p);
                 return s;
             }
             p->pos = save;
@@ -648,7 +839,7 @@ static Stmt *parse_stmt(Parser *p) {
     {
         Stmt *s = new_stmt(ST_EXPR, t);
         s->expr = parse_expr(p);
-        accept(p, TK_SEMI);
+        accept_term(p);
         return s;
     }
 }
@@ -659,14 +850,15 @@ static Func *parse_func(Parser *p) {
     Token *name = expect(p, TK_IDENT, "اكتب اسم الدالة بعد «دالة»");
     Func *f = tibyan_xmalloc(sizeof *f);
     memset(f, 0, sizeof *f);
-    f->name = name->text; f->file = t->file; f->line = t->line; f->ret = TY_VOID;
+    f->name = name->text; f->file = t->file; f->line = t->line;
+    f->ret = TY_ANY; /* بلا نوع إرجاع معلن: أي، فتعمل الدالة بلا أنواع مثل بايثون */
     expect(p, TK_LPAREN, "اكتب معاملات الدالة بين قوسين");
     if (cur(p)->kind != TK_RPAREN) {
         for (;;) {
             Token *pn = expect(p, TK_IDENT, "اكتب اسم المعامل");
-            expect(p, TK_COLON, "اكتب : ثم نوع المعامل");
             char *ptn = NULL;
-            Type pt = parse_type_named(p, &ptn);
+            Type pt = TY_ANY; /* النوع اختياري: دالة جمع(أ، ب): */
+            if (accept(p, TK_COLON)) pt = parse_type_named(p, &ptn);
             if (pt == TY_VOID)
                 parse_error(p, pn->file, pn->line, "لا يمكن أن يكون نوع معامل «فراغ»",
                              "استخدم صحيح أو عشري أو منطقي");
@@ -685,11 +877,17 @@ static Func *parse_func(Parser *p) {
     }
     expect(p, TK_RPAREN, "أغلق قوس المعاملات بـ )");
     if (accept(p, TK_ARROW)) f->ret = parse_type_named(p, &f->ret_type_name);
+    else if (cur(p)->kind == TK_TYPE)
+        f->ret = parse_type_named(p, &f->ret_type_name);
+    else if (cur(p)->kind == TK_IDENT && p->pos + 1 < p->n &&
+             (p->toks[p->pos + 1].kind == TK_COLON ||
+              p->toks[p->pos + 1].kind == TK_LBRACE))
+        f->ret = parse_type_named(p, &f->ret_type_name);
     if (is_extern) {
         expect(p, TK_ASSIGN, "اكتب = ثم اسم رمز C بين اقتباس، مثال: خارجي دالة ق(س: صحيح) -> صحيح = \"abs\"");
         Token *sym = expect(p, TK_STRING, "اكتب اسم رمز C بين علامتي اقتباس");
         f->extern_symbol = sym->text;
-        accept(p, TK_SEMI);
+        accept_term(p);
         return f;
     }
     f->body = parse_block(p);
@@ -714,7 +912,15 @@ Program *parse_tokens(TokenList toks) {
             synchronize(&p);
             continue;
         }
-        if (accept(&p, TK_SEMI)) continue;
+        skip_terms(&p);
+        if (cur(&p)->kind == TK_DEDENT) { advance(&p); continue; }
+        if (cur(&p)->kind == TK_EOF) break;
+        if (cur(&p)->kind == TK_INDENT) {
+            Token *it = advance(&p);
+            parse_error(&p, it->file, it->line,
+                "مسافة زائدة: هذا المستوى يضع السطر داخل كتلة، لكن السطر قبله لم يفتح كتلة أو أغلقها",
+                "احذف ٤ مسافات ليخرج السطر، أو أضف «:» في آخر السطر قبله إن قصدت كتلة جديدة");
+        }
         if (cur(&p)->kind == TK_IMPORT) {
             Token *t = advance(&p);
             Token *m = expect(&p, TK_STRING, "اكتب اسم الوحدة بين علامتي اقتباس: استورد \"مساعد\"");
@@ -722,19 +928,39 @@ Program *parse_tokens(TokenList toks) {
             memset(im, 0, sizeof *im);
             im->module = m->text; im->file = t->file; im->line = t->line;
             *itail = im; itail = &im->next;
-            accept(&p, TK_SEMI);
+            accept_term(&p);
         } else if (cur(&p)->kind == TK_STRUCT) {
             Token *t = advance(&p);
             Token *name = expect(&p, TK_IDENT, "اكتب اسم البنية بعد «بنية»");
             StructDecl *sd = tibyan_xmalloc(sizeof *sd);
             memset(sd, 0, sizeof *sd);
             sd->name = name->text; sd->file = t->file; sd->line = t->line;
-            expect(&p, TK_LBRACE, "افتح حقول البنية بـ {");
-            while (cur(&p)->kind != TK_RBRACE) {
+            bool brace = accept(&p, TK_LBRACE);
+            if (brace) warn_braces(t);
+            bool indented = false;
+            if (!brace) {
+                expect(&p, TK_COLON, "اكتب «:» بعد اسم البنية ثم الحقول بمسافة بادئة");
+                if (accept(&p, TK_NEWLINE)) {
+                    if (cur(&p)->kind != TK_INDENT)
+                        parse_error(&p, t->file, t->line, "حقول البنية بلا مسافة بادئة",
+                                     "زوّد مسافة بادئة قبل كل حقل");
+                    advance(&p);
+                    indented = true;
+                }
+            }
+            for (;;) {
+                skip_terms(&p);
+                if (brace && cur(&p)->kind == TK_RBRACE) { advance(&p); break; }
+                if (indented && cur(&p)->kind == TK_DEDENT) { advance(&p); break; }
+                if (!brace && !indented &&
+                    (cur(&p)->kind == TK_NEWLINE || cur(&p)->kind == TK_EOF)) break;
+                if (cur(&p)->kind == TK_EOF)
+                    parse_error(&p, t->file, t->line, "تعريف بنية غير مكتمل",
+                                 "راجع حقول البنية والمسافة البادئة");
                 Token *fn = expect(&p, TK_IDENT, "اكتب اسم الحقل");
-                expect(&p, TK_COLON, "اكتب : ثم نوع الحقل");
                 char *ftn = NULL;
-                Type ft = parse_type_named(&p, &ftn);
+                Type ft = TY_ANY;
+                if (accept(&p, TK_COLON)) ft = parse_type_named(&p, &ftn);
                 if (ft == TY_VOID)
                     parse_error(&p, fn->file, fn->line, "حقل بنية من نوع فراغ",
                                  "استخدم نوعًا حقيقيًا للحقل");
@@ -748,9 +974,8 @@ Program *parse_tokens(TokenList toks) {
                 sd->fields[sd->nfields].file = fn->file;
                 sd->fields[sd->nfields].line = fn->line;
                 sd->nfields++;
-                if (!accept(&p, TK_COMMA)) accept(&p, TK_SEMI);
+                accept(&p, TK_COMMA);
             }
-            advance(&p);
             *sdtail = sd; sdtail = &sd->next;
         } else if (cur(&p)->kind == TK_ENUM) {
             Token *t = advance(&p);
@@ -758,17 +983,36 @@ Program *parse_tokens(TokenList toks) {
             EnumDecl *ed = tibyan_xmalloc(sizeof *ed);
             memset(ed, 0, sizeof *ed);
             ed->name = name->text; ed->file = t->file; ed->line = t->line;
-            expect(&p, TK_LBRACE, "افتح قيم التعداد بـ {");
-            while (cur(&p)->kind != TK_RBRACE) {
+            bool brace = accept(&p, TK_LBRACE);
+            if (brace) warn_braces(t);
+            bool indented = false;
+            if (!brace) {
+                expect(&p, TK_COLON, "اكتب «:» بعد اسم التعداد ثم القيم بمسافة بادئة");
+                if (accept(&p, TK_NEWLINE)) {
+                    if (cur(&p)->kind != TK_INDENT)
+                        parse_error(&p, t->file, t->line, "قيم التعداد بلا مسافة بادئة",
+                                     "زوّد مسافة بادئة قبل كل قيمة");
+                    advance(&p);
+                    indented = true;
+                }
+            }
+            for (;;) {
+                skip_terms(&p);
+                if (brace && cur(&p)->kind == TK_RBRACE) { advance(&p); break; }
+                if (indented && cur(&p)->kind == TK_DEDENT) { advance(&p); break; }
+                if (!brace && !indented &&
+                    (cur(&p)->kind == TK_NEWLINE || cur(&p)->kind == TK_EOF)) break;
+                if (cur(&p)->kind == TK_EOF)
+                    parse_error(&p, t->file, t->line, "تعريف تعداد غير مكتمل",
+                                 "راجع قيم التعداد والمسافة البادئة");
                 Token *v = expect(&p, TK_IDENT, "اكتب قيمة تعداد");
                 if (ed->nvalues == ed->capvalues) {
                     ed->capvalues = ed->capvalues ? ed->capvalues * 2 : 4;
                     ed->values = tibyan_xrealloc(ed->values, ed->capvalues * sizeof(char *));
                 }
                 ed->values[ed->nvalues++] = v->text;
-                if (!accept(&p, TK_COMMA)) accept(&p, TK_SEMI);
+                accept(&p, TK_COMMA);
             }
-            advance(&p);
             *edtail = ed; edtail = &ed->next;
         } else if (cur(&p)->kind == TK_FUNC || cur(&p)->kind == TK_EXTERN) {
             Func *f = parse_func(&p);

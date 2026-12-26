@@ -292,6 +292,7 @@ typedef struct {
     bool show_help;
     bool confirm_exit;
     bool digit_convert; /* تحويل الأرقام لعربية عند الكتابة، Ctrl+D يبدّله */
+    bool show_ws;       /* علامات الفراغ المرئية، Ctrl+W يبدّلها */
     char *path;
     char *self;
     char status[256];
@@ -372,9 +373,26 @@ static bool editor_save(Editor *e) {
 }
 
 static const char *KEYWORD_LIST[] = {
-    "متغير","صحيح","عشري","منطقي","فراغ","صح","خطأ","دالة","أرجع",
-    "لو","وإلا","طالما","اطبع","استورد", NULL
+    "متغير","ثابت","صحيح","عشري","منطقي","فراغ","نص","قائمة","قاموس","أي",
+    "صح","خطأ","عدم","لا_شيء","دالة","عرّف","عرف","أرجع","أعِد","اعد",
+    "لو","إذا","اذا","وإلا","والا","طالما","بينما","افعل","كرّر","كرر",
+    "لكل","في","اختر","طابق","حالة","عندما","افتراضي","غير_ذلك",
+    "حاول","التقط","عند_حدوث_خطأ","بنية","سجل","تعداد","خيارات",
+    "اطبع","اعرض","اكتب","استورد","اجلب","كسر","توقف","اخرج","استمر",
+    "تابع","مرّر","مرر","تخطى","و","أو","او","ليس","خطوة","خارجي", NULL
 };
+/* عدد مسافات/تابات أول السطر (بايتات، كلها ASCII) ومستواها */
+static size_t line_indent_bytes(const char *s) {
+    size_t i = 0;
+    while (s[i] == ' ' || s[i] == '\t') i++;
+    return i;
+}
+static int line_indent_level(const char *s) {
+    int spaces = 0;
+    for (size_t i = 0; s[i] == ' ' || s[i] == '\t'; i++)
+        spaces += s[i] == '\t' ? 4 : 1;
+    return spaces / 4;
+}
 /* color per logical codepoint index */
 static void line_colors(const char *s, const uint32_t *cps, size_t n, int *colors) {
     for (size_t i = 0; i < n; i++) colors[i] = 0;
@@ -452,27 +470,48 @@ static void render(Editor *e) {
     if (e->row < e->top) e->top = e->row;
     if (e->row >= e->top + (size_t)text_rows) e->top = e->row - (size_t)text_rows + 1;
     fputs("\x1b[H\x1b[2J", stdout);
-    /* title */
     printf("\x1b[7m تبيان: %s%s \x1b[0m\r\n", e->path, e->dirty ? " *" : "");
-    int gutter = 6;
-    int content_w = cols - gutter;
-    if (content_w < 10) content_w = 10;
-    size_t cursor_x = (size_t)gutter, cursor_y = 2;
+    /* هامش ثابت على الحافة اليمنى: أرقام الأسطر أقصى اليمين، وقبلها
+       دليل عمودي لكل مستوى مسافة. المسافة البادئة لا تُرسم مسافات نص
+       (خوارزمية الاتجاه قد تحرّكها)، بل هامشًا على اليمين، فيبقى
+       الدليل ظاهرًا حتى لو بدأ السطر برقم أو كلمة لاتينية. */
+    int max_level = 1;
+    for (size_t i = 0; i < e->nlines; i++) {
+        int lv = line_indent_level(e->lines[i]);
+        if (lv > max_level) max_level = lv;
+    }
+    if (max_level > 12) max_level = 12;
+    int num_w = 6;
+    int guide_w = max_level * 2;
+    int margin_w = num_w + guide_w + 1;
+    int margin_start = cols - margin_w;
+    if (margin_start < 10) margin_start = 10;
+    int content_w = margin_start - 1;
+    size_t cursor_x = (size_t)margin_start, cursor_y = 2;
     for (int vr = 0; vr < text_rows; vr++) {
         size_t r = e->top + (size_t)vr;
         if (r >= e->nlines) { fputs("\r\n", stdout); continue; }
+        const char *line = e->lines[r];
+        size_t indent_b = line_indent_bytes(line);
+        int level = line_indent_level(line);
+        /* أدلة المستويات في الهامش الأيمن */
+        for (int k = 1; k <= level && k <= max_level; k++) {
+            int gx = margin_start + guide_w - k * 2;
+            printf("\x1b[%d;%dH\x1b[90m%s\x1b[0m", vr + 2, gx + 1,
+                   e->show_ws ? "··" : "│ ");
+        }
         {
             char gutter_ar[64];
             tibyan_arabic_number((long long)(r + 1), gutter_ar, sizeof gutter_ar);
-            printf("%5s ", gutter_ar);
+            printf("\x1b[%d;%dH%5s ", vr + 2, cols - num_w + 1, gutter_ar);
         }
+        /* النص بلا مسافته البادئة، محاذى لليمين قبل الهامش */
         uint32_t *cps = NULL;
-        size_t n = line_cps(e->lines[r], &cps);
+        size_t n = line_cps(line + indent_b, &cps);
         size_t *order = tibyan_xmalloc((n ? n : 1) * sizeof(size_t));
         int *levels = tibyan_xmalloc((n ? n : 1) * sizeof(int));
         visual_order_levels(cps, n, order, levels);
         uint32_t *shaped = tibyan_xmalloc((n ? n : 1) * sizeof(uint32_t));
-        /* shape per logical cp (lam-alef merged into lam cell) */
         for (size_t i = 0; i < n; i++) {
             bool jp = i > 0 && is_dual_joining(cps[i-1]) &&
                       (is_dual_joining(cps[i]) || is_right_joining(cps[i]));
@@ -481,18 +520,16 @@ static void render(Editor *e) {
             if (cps[i] == 0x0644 && i + 1 < n && lam_alef(cps[i+1], jp))
                 shaped[i] = lam_alef(cps[i+1], jp);
             else if (i > 0 && cps[i-1] == 0x0644 && lam_alef(cps[i], false))
-                shaped[i] = 0; /* consumed by ligature */
+                shaped[i] = 0;
             else
                 shaped[i] = tibyan_arabic_shape(cps[i], jp, jn);
         }
         int *colors = tibyan_xmalloc((n ? n : 1) * sizeof(int));
-        line_colors(e->lines[r], cps, n, colors);
-        bool rtl = false;
-        for (size_t i = 0; i < n; i++) if (tibyan_cp_is_arabic(cps[i])) { rtl = true; break; }
+        line_colors(line + indent_b, cps, n, colors);
         size_t vis_len = 0;
         for (size_t v = 0; v < n; v++) if (shaped[order[v]]) vis_len++;
-        int start_x = rtl ? gutter + (content_w - (int)vis_len) : gutter;
-        if (start_x < gutter) start_x = gutter;
+        int start_x = margin_start - 1 - (int)vis_len;
+        if (start_x < 0) start_x = 0;
         printf("\x1b[%d;%dH", vr + 2, start_x + 1);
         size_t drawn = 0;
         for (size_t v = 0; v < n && drawn < (size_t)content_w; v++) {
@@ -500,9 +537,10 @@ static void render(Editor *e) {
             if (!shaped[li]) continue;
             if (colors[li]) printf("\x1b[%dm", colors[li]);
             char buf[4];
-            /* الأقواس تنعكس في سياق RTL: «لو (س > 10)» تظهر أقواسها
-               مفتوحة على المحتوى لا معكوسة عنه */
-            uint32_t glyph = shaped[li] == '\t' ? ' ' : shaped[li];
+            uint32_t glyph = shaped[li];
+            if (e->show_ws && glyph == ' ') glyph = 0x00B7;      /* · */
+            else if (e->show_ws && glyph == '\t') glyph = 0x2192; /* → */
+            else if (glyph == '\t') glyph = ' ';
             if (levels[li] % 2 == 1) glyph = tibyan_mirror_cp(glyph);
             size_t bl = tibyan_utf8_encode(glyph, buf);
             fwrite(buf, 1, bl, stdout);
@@ -510,35 +548,44 @@ static void render(Editor *e) {
             drawn++;
         }
         if (r == e->row) {
-            /* المؤشر من ترتيب السطر المحسوب أصلًا، بلا إعادة حساب */
-            size_t idx = col_cp_index(e), vcol = 0;
-            if (n > 0 && idx < n) {
-                size_t v = 0;
-                while (v < n && order[v] != idx) v++;
-                vcol = cp_is_rtl_cell(cps[idx]) ? v + 1 : v;
-            } else if (n > 0) {
-                size_t v = 0;
-                while (v < n && order[v] != n - 1) v++;
-                vcol = cp_is_rtl_cell(cps[n-1]) ? v : v + 1;
+            size_t idx = col_cp_index(e);
+            if (idx <= indent_b) {
+                /* المؤشر داخل المسافة البادئة يُرسم في منطقة الأدلة */
+                int cx = margin_start + guide_w - (int)(idx / 4) * 2 - 1;
+                if (idx % 4) cx--;
+                if (cx < margin_start) cx = margin_start;
+                cursor_x = (size_t)cx;
+            } else {
+                size_t sidx = idx - indent_b, vcol = 0;
+                if (n > 0 && sidx < n) {
+                    size_t v = 0;
+                    while (v < n && order[v] != sidx) v++;
+                    vcol = cp_is_rtl_cell(cps[sidx]) ? v + 1 : v;
+                } else if (n > 0) {
+                    size_t v = 0;
+                    while (v < n && order[v] != n - 1) v++;
+                    vcol = cp_is_rtl_cell(cps[n-1]) ? v : v + 1;
+                }
+                cursor_x = (size_t)start_x + vcol;
             }
-            cursor_x = (size_t)start_x + vcol;
             if (cursor_x >= (size_t)cols) cursor_x = (size_t)cols - 1;
             cursor_y = (size_t)(vr + 2);
         }
         free(cps); free(order); free(levels); free(shaped); free(colors);
         fputs("\r\n", stdout);
     }
-    /* status + help: أرقام السطر والعمود عربية، ووضع تحويل الأرقام ظاهر */
     {
-        char row_ar[64], col_ar[64];
+        char row_ar[64], col_ar[64], level_ar[64];
         tibyan_arabic_number((long long)(e->row + 1), row_ar, sizeof row_ar);
         tibyan_arabic_number((long long)(col_cp_index(e) + 1), col_ar, sizeof col_ar);
-        printf("\x1b[%d;1H\x1b[7m سطر %s، عمود %s | أرقام: %s (Ctrl+D) %s \x1b[0m\r\n",
-               rows - 1, row_ar, col_ar,
+        tibyan_arabic_number((long long)line_indent_level(e->lines[e->row]),
+                             level_ar, sizeof level_ar);
+        printf("\x1b[%d;1H\x1b[7m سطر %s، عمود %s، مستوى المسافة %s | أرقام: %s (Ctrl+D) %s \x1b[0m\r\n",
+               rows - 1, row_ar, col_ar, level_ar,
                e->digit_convert ? "عربية ٠١٢٣" : "غربية 123", e->status);
     }
     if (e->show_help)
-        printf("Ctrl+S حفظ | Ctrl+X خروج | Ctrl+R حفظ وتشغيل | Ctrl+D تبديل الأرقام | Ctrl+G مساعدة");
+        printf("Ctrl+S حفظ | Ctrl+X خروج | Ctrl+R حفظ وتشغيل | Ctrl+D تبديل الأرقام | Ctrl+W علامات الفراغ | Ctrl+G مساعدة");
     else
         printf("Ctrl+G مساعدة");
     printf("\x1b[%zu;%zuH", cursor_y, cursor_x + 1);
@@ -717,8 +764,41 @@ static void editor_newline(Editor *e) {
     char *line = e->lines[e->row];
     char *rest = tibyan_xstrdup(line + e->col_bytes);
     line[e->col_bytes] = 0;
-    editor_insert_line(e, e->row + 1, rest);
-    e->row++; e->col_bytes = 0; e->dirty = true; e->confirm_exit = false;
+    /* مسافة تلقائية: مستوى السطر نفسه، ومستوى أعمق بعد فاتح كتلة «:» */
+    int spaces = line_indent_level(line) * 4;
+    size_t llen = strlen(line);
+    while (llen > 0 && (line[llen-1] == ' ' || line[llen-1] == '\t')) llen--;
+    if (llen > 0 && line[llen-1] == ':') spaces += 4;
+    char *indented = tibyan_xmalloc((size_t)spaces + strlen(rest) + 1);
+    memset(indented, ' ', (size_t)spaces);
+    strcpy(indented + spaces, rest);
+    free(rest);
+    editor_insert_line(e, e->row + 1, indented);
+    e->row++; e->col_bytes = (size_t)spaces;
+    e->dirty = true; e->confirm_exit = false;
+}
+/* سطر يغلق/يفرّع كتلة (وإلا/التقط/حالة...) ينقص مستوى عند اكتماله بـ«:» */
+static void editor_branch_dedent(Editor *e) {
+    char *line = e->lines[e->row];
+    size_t indent_b = line_indent_bytes(line);
+    if (indent_b < 4) return;
+    static const char *branch[] = {
+        "وإلا", "والا", "التقط", "عند_حدوث_خطأ", "حالة", "عندما",
+        "افتراضي", "غير_ذلك", NULL
+    };
+    const char *body = line + indent_b;
+    size_t blen = strlen(body);
+    if (blen == 0 || body[blen-1] != ':') return;
+    for (int i = 0; branch[i]; i++) {
+        size_t wlen = strlen(branch[i]);
+        if (strncmp(body, branch[i], wlen) == 0 &&
+            (body[wlen] == ':' || body[wlen] == ' ')) {
+            memmove(line, line + 4, strlen(line) - 3);
+            if (e->col_bytes >= 4) e->col_bytes -= 4;
+            e->dirty = true;
+            return;
+        }
+    }
 }
 /* لصق مؤطّر ESC[200~ ... ESC[201~: النص الملصوق يُدخَل حرفيًا،
    أرقامه الغربية تبقى غربية مهما كان وضع التحويل. */
@@ -800,6 +880,17 @@ int editor_run(const char *path, const char *self_exe) {
             continue;
         }
         if (c == 7) { e.show_help = !e.show_help; continue; } /* Ctrl+G */
+        if (c == 23) {                                        /* Ctrl+W */
+            e.show_ws = !e.show_ws;
+            snprintf(e.status, sizeof e.status, "علامات الفراغ: %s",
+                     e.show_ws ? "ظاهرة (· مسافة، → تاب)" : "مخفية");
+            continue;
+        }
+        if (c == '\t') { /* تاب المحرر يُدخل مسافات حتى مضاعف ٤، لا حرف تاب */
+            size_t add = 4 - (e.col_bytes % 4);
+            insert_text(&e, "    ", add);
+            continue;
+        }
         if (c == 18) { editor_run_program(&e); continue; }    /* Ctrl+R */
         if (c == 24) {                                        /* Ctrl+X */
             if (e.dirty && !e.confirm_exit) {
@@ -812,8 +903,14 @@ int editor_run(const char *path, const char *self_exe) {
             continue;
         }
         if (c == '\r' || c == '\n') { editor_newline(&e); continue; }
-        if (c == 127 || c == 8) { /* Backspace: delete logical previous cp */
-            if (e.col_bytes > 0) {
+        if (c == 127 || c == 8) { /* Backspace */
+            size_t indent_b = line_indent_bytes(e.lines[e.row]);
+            if (e.col_bytes > 0 && e.col_bytes <= indent_b) {
+                /* داخل المسافة: احذف حتى مستوى سابق دفعة واحدة */
+                size_t target = ((e.col_bytes - 1) / 4) * 4;
+                delete_range(&e, target, e.col_bytes);
+                e.col_bytes = target;
+            } else if (e.col_bytes > 0) {
                 size_t prev = tibyan_utf8_prev(e.lines[e.row], e.col_bytes);
                 delete_range(&e, prev, e.col_bytes);
                 e.col_bytes = prev;
@@ -919,6 +1016,7 @@ int editor_run(const char *path, const char *self_exe) {
             text[tlen++] = (char)rr;
         }
         insert_text(&e, text, tlen);
+        if (c == ':') editor_branch_dedent(&e);
     }
     fputs("\x1b[?2004l", stdout);
     raw_disable();

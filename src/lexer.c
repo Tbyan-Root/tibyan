@@ -145,16 +145,48 @@ const char *token_kind_ar(TokenKind k) {
     case TK_LBRACKET: return "«[»";
     case TK_RBRACKET: return "«]»";
     case TK_SEMI: return "«؛»";
+    case TK_NEWLINE: return "نهاية السطر";
+    case TK_INDENT: return "مسافة بادئة";
+    case TK_DEDENT: return "نهاية كتلة المسافة البادئة";
+    case TK_EXTERN: return "«خارجي»";
+    case TK_BREAK: return "«كسر»";
+    case TK_CONTINUE: return "«استمر»";
+    case TK_SWITCH: return "«اختر»";
+    case TK_CASE: return "«حالة»";
+    case TK_DEFAULT: return "«افتراضي»";
+    case TK_TRY: return "«حاول»";
+    case TK_CATCH: return "«التقط»";
+    case TK_DO: return "«افعل»";
+    case TK_STRUCT: return "«بنية»";
+    case TK_ENUM: return "«تعداد»";
+    case TK_STEP: return "«خطوة»";
     default: return "رمز";
     }
 }
 
+/* حالة المسافة البادئة (أسلوب بايثون): داخل الأقواس ()[]{} لا تُولَّد
+   رموز سطر/مسافة، فتبقى الصيغة القديمة بالأقواس المعقوفة تعمل كما هي،
+   وتعمل القوائم والقواميس متعددة الأسطر. */
+static int lex_bracket_depth = 0;
+static bool lex_line_has_tokens = false;
 static void push(TokenList *l, Token t) {
     if (l->n == l->cap) {
         l->cap = l->cap ? l->cap * 2 : 64;
         l->toks = tibyan_xrealloc(l->toks, l->cap * sizeof(Token));
     }
     l->toks[l->n++] = t;
+    if (t.kind == TK_LPAREN || t.kind == TK_LBRACKET || t.kind == TK_LBRACE)
+        lex_bracket_depth++;
+    else if (t.kind == TK_RPAREN || t.kind == TK_RBRACKET || t.kind == TK_RBRACE) {
+        if (lex_bracket_depth > 0) lex_bracket_depth--;
+    }
+    if (t.kind != TK_NEWLINE && t.kind != TK_INDENT && t.kind != TK_DEDENT)
+        lex_line_has_tokens = true;
+}
+static void push_simple(TokenList *l, TokenKind k, const char *file, int line) {
+    Token t; memset(&t, 0, sizeof t);
+    t.kind = k; t.file = file; t.line = line; t.type = TY_UNKNOWN;
+    push(l, t);
 }
 
 static bool is_ident_start(unsigned char c) {
@@ -182,6 +214,8 @@ static const Keyword KEYWORDS[] = {
     {"أرجع", TK_RETURN, TY_UNKNOWN},
     {"ارجع", TK_RETURN, TY_UNKNOWN},
     {"لو", TK_IF, TY_UNKNOWN},
+    {"إذا", TK_IF_EXPR, TY_UNKNOWN},
+    {"اذا", TK_IF_EXPR, TY_UNKNOWN},
     {"وإلا", TK_ELSE, TY_UNKNOWN},
     {"والا", TK_ELSE, TY_UNKNOWN},
     {"طالما", TK_WHILE, TY_UNKNOWN},
@@ -208,6 +242,33 @@ static const Keyword KEYWORDS[] = {
     {"أو", TK_OR, TY_UNKNOWN},
     {"او", TK_OR, TY_UNKNOWN},
     {"ليس", TK_NOT, TY_UNKNOWN},
+    {"مرّر", TK_PASS, TY_UNKNOWN},
+    {"مرر", TK_PASS, TY_UNKNOWN},
+    /* كلمات بمعنى عربي يُفهم من أول نظرة، لا ترجمة حرفية:
+       عرّف جمع(أ، ب): / بينما الشرط: / كرّر: ... بينما / توقف / تابع /
+       طابق القيمة: عندما ٨: / عند_حدوث_خطأ رسالة: / سجل طالب: /
+       خيارات وضع: / لا_شيء / اجلب "وحدة" / اعرض قيمة / أعِد قيمة */
+    {"عرّف", TK_FUNC, TY_UNKNOWN},
+    {"عرف", TK_FUNC, TY_UNKNOWN},
+    {"بينما", TK_WHILE, TY_UNKNOWN},
+    {"كرّر", TK_DO, TY_UNKNOWN},
+    {"كرر", TK_DO, TY_UNKNOWN},
+    {"توقف", TK_BREAK, TY_UNKNOWN},
+    {"اخرج", TK_BREAK, TY_UNKNOWN},
+    {"تابع", TK_CONTINUE, TY_UNKNOWN},
+    {"طابق", TK_SWITCH, TY_UNKNOWN},
+    {"عندما", TK_CASE, TY_UNKNOWN},
+    {"غير_ذلك", TK_DEFAULT, TY_UNKNOWN},
+    {"عند_حدوث_خطأ", TK_CATCH, TY_UNKNOWN},
+    {"سجل", TK_STRUCT, TY_UNKNOWN},
+    {"خيارات", TK_ENUM, TY_UNKNOWN},
+    {"لا_شيء", TK_NULL, TY_UNKNOWN},
+    {"فارغ", TK_NULL, TY_UNKNOWN},
+    {"اجلب", TK_IMPORT, TY_UNKNOWN},
+    {"اعرض", TK_PRINT, TY_UNKNOWN},
+    {"أعِد", TK_RETURN, TY_UNKNOWN},
+    {"اعد", TK_RETURN, TY_UNKNOWN},
+    {"تخطى", TK_PASS, TY_UNKNOWN},
     {NULL, TK_EOF, TY_UNKNOWN}
 };
 
@@ -216,11 +277,96 @@ TokenList lex_source(const char *file, const char *src) {
     const unsigned char *s = (const unsigned char *)src;
     size_t i = 0;
     int line = 1;
+    lex_bracket_depth = 0;
+    lex_line_has_tokens = false;
+    int indent_stack[128]; int indent_sp = 0;
+    indent_stack[0] = 0;
+    bool at_line_start = true;
     /* skip UTF-8 BOM */
     if (s[0] == 0xEF && s[1] == 0xBB && s[2] == 0xBF) i = 3;
     while (s[i]) {
         unsigned char c = s[i];
-        if (c == '\n') { line++; i++; continue; }
+        if (at_line_start && lex_bracket_depth == 0) {
+            /* قياس المسافة البادئة في أول السطر المنطقي */
+            size_t j = i; int col = 0; bool has_tab = false; int tab_col = 0;
+            while (s[j] == ' ' || s[j] == '\t' || s[j] == '\r') {
+                if (s[j] == '\t') {
+                    if (!has_tab) tab_col = col;
+                    has_tab = true; col += 4 - (col % 4);
+                }
+                else if (s[j] == ' ') col++;
+                j++;
+            }
+            bool blank = s[j] == '\n' || s[j] == 0 ||
+                s[j] == '#' || (s[j] == '/' && s[j+1] == '/');
+            if (!blank) {
+                if (has_tab) {
+                    char msg[256], col_ar[64];
+                    tibyan_arabic_number(tab_col + 1, col_ar, sizeof col_ar);
+                    snprintf(msg, sizeof msg,
+                        "تاب في المسافة البادئة عند العمود %s: الأسطر فوق تستخدم مسافات",
+                        col_ar);
+                    tibyan_error(file, line, msg,
+                        "استخدم مسافات فقط: ٤ مسافات لكل مستوى، بلا تاب أبدًا");
+                }
+                if (col % 4 != 0) {
+                    char msg[256], col_ar[64], sp_ar[64];
+                    tibyan_arabic_number(col + 1, col_ar, sizeof col_ar);
+                    tibyan_arabic_number(col, sp_ar, sizeof sp_ar);
+                    snprintf(msg, sizeof msg,
+                        "مسافة بادئة %s مسافات عند العمود %s: يجب أن تكون من مضاعفات ٤",
+                        sp_ar, col_ar);
+                    tibyan_error(file, line, msg,
+                        "اجعلها ٤ أو ٨ أو ١٢ مسافة حسب مستوى الكتلة");
+                }
+                if (col > indent_stack[indent_sp]) {
+                    if (indent_sp + 1 >= 128)
+                        tibyan_error(file, line, "مسافة بادئة عميقة جدًا",
+                                     "قلّل تداخل الكتل");
+                    indent_stack[++indent_sp] = col;
+                    push_simple(&l, TK_INDENT, file, line);
+                } else {
+                    while (col < indent_stack[indent_sp]) {
+                        indent_sp--;
+                        push_simple(&l, TK_DEDENT, file, line);
+                    }
+                    if (col != indent_stack[indent_sp]) {
+                        char msg[256], col_ar[64];
+                        tibyan_arabic_number(col + 1, col_ar, sizeof col_ar);
+                        snprintf(msg, sizeof msg,
+                            "رجوع بالمسافة عند العمود %s لا يطابق أي كتلة مفتوحة",
+                            col_ar);
+                        tibyan_error(file, line, msg,
+                            "حاذِ أول السطر مع كتلة موجودة: ٠ أو ٤ أو ٨ مسافات");
+                    }
+                }
+                i = j;
+                at_line_start = false;
+                continue;
+            }
+            /* سطر فارغ أو تعليق وحده: لا يغيّر المسافة ولا ينهي جملة */
+            i = j;
+            if (s[i] == '#'|| (s[i] == '/' && s[i+1] == '/'))
+                while (s[i] && s[i] != '\n') i++;
+            if (s[i] == '\n') { line++; i++; }
+            continue;
+        }
+        if (c != ' ' && c != '\t' && c != '\r' && c != '\n')
+            at_line_start = false;
+        if (c == '\\' && (s[i+1] == '\n' || (s[i+1] == '\r' && s[i+2] == '\n'))) {
+            /* استمرار سطر صريح مثل بايثون */
+            i += s[i+1] == '\n' ? 2 : 3;
+            line++;
+            continue;
+        }
+        if (c == '\n') {
+            if (lex_bracket_depth == 0 && lex_line_has_tokens)
+                push_simple(&l, TK_NEWLINE, file, line);
+            lex_line_has_tokens = false;
+            line++; i++;
+            at_line_start = true;
+            continue;
+        }
         if (c == ' ' || c == '\t' || c == '\r') { i++; continue; }
         if ((c == '/' && s[i+1] == '/') || c == '#') { while (s[i] && s[i] != '\n') i++; continue; }
         if (c == '/' && s[i+1] == '*') {
@@ -338,33 +484,44 @@ TokenList lex_source(const char *file, const char *src) {
             #undef DIGIT_LEN
             push(&l, t); continue;
         }
-        if (c == '$' && s[i+1] == '"') {
-            /* نص مدمج $"...{تعبير}..." يُحفظ خامًا ويفككه المحلل */
-            i += 2; size_t cap = 64, n = 0; char *buf = tibyan_xmalloc(cap);
-            while (s[i] && s[i] != '"') {
-                if (s[i] == '\n') tibyan_error(file, line, "نص غير مغلق", "أغلق النص قبل نهاية السطر");
-                if (n + 2 > cap) { cap *= 2; buf = tibyan_xrealloc(buf, cap); }
-                buf[n++] = (char)s[i++];
-            }
-            if (!s[i]) tibyan_error(file, line, "نص غير مغلق", "أضف علامة اقتباس");
-            i++; buf[n] = 0;
-            t.kind = TK_INTERP_STRING; t.text = buf; push(&l, t); continue;
-        }
-        if (c == '"') {
-            i++; size_t cap = 32, n = 0; char *buf = tibyan_xmalloc(cap);
-            while (s[i] && s[i] != '"') {
+        if ((c == '$' && (s[i+1] == '"' || s[i+1] == '\'')) ||
+            c == '"' || c == '\'') {
+            /* نص: "..." أو '...' أو ثلاثي متعدد الأسطر. الدمج {قيمة}
+               يعمل في النص العادي بلا أي علامة قبله؛ $ القديمة مقبولة
+               للتوافق فقط وليست من سطح اللغة الجديد. */
+            bool interp = c == '$';
+            if (interp) i++;
+            unsigned char quote = s[i];
+            bool triple = s[i+1] == quote && s[i+2] == quote;
+            i += triple ? 3 : 1;
+            size_t cap = 64, n = 0; char *buf = tibyan_xmalloc(cap);
+            for (;;) {
+                if (!s[i])
+                    tibyan_error(file, line, "نص غير مغلق",
+                                 "أضف علامة اقتباس لإغلاق النص");
+                if (triple && s[i] == quote && s[i+1] == quote && s[i+2] == quote) {
+                    i += 3; break;
+                }
+                if (!triple && s[i] == quote) { i++; break; }
                 unsigned char ch = s[i];
-                if (ch == '\n') tibyan_error(file, line, "نص غير مغلق", "أغلق النص بعلامة اقتباس قبل نهاية السطر");
+                if (ch == '\n') {
+                    if (!triple)
+                        tibyan_error(file, line, "نص غير مغلق",
+                            "أغلق النص قبل نهاية السطر أو استخدم اقتباسًا ثلاثيًا");
+                    line++;
+                }
                 if (ch == '\\' && s[i+1]) {
                     i++;
-                    ch = s[i] == 'n' ? '\n' : s[i] == 't' ? '\t' : s[i];
+                    ch = s[i] == 'n' ? '\n' : s[i] == 't' ? '\t' :
+                         s[i] == 'r' ? '\r' : s[i];
+                    if (s[i] == '\n') line++;
                 }
                 if (n + 2 > cap) { cap *= 2; buf = tibyan_xrealloc(buf, cap); }
                 buf[n++] = (char)ch; i++;
             }
-            if (!s[i]) tibyan_error(file, line, "نص غير مغلق", "أضف علامة اقتباس لإغلاق النص");
-            i++; buf[n] = 0;
-            t.kind = TK_STRING; t.text = buf; push(&l, t); continue;
+            buf[n] = 0;
+            t.kind = interp ? TK_INTERP_STRING : TK_STRING;
+            t.text = buf; push(&l, t); continue;
         }
         if (is_ident_start(c)) {
             size_t start = i;
@@ -414,6 +571,8 @@ TokenList lex_source(const char *file, const char *src) {
         }
         push(&l, t);
     }
+    if (lex_line_has_tokens) push_simple(&l, TK_NEWLINE, file, line);
+    while (indent_sp > 0) { indent_sp--; push_simple(&l, TK_DEDENT, file, line); }
     Token eof; memset(&eof, 0, sizeof eof);
     eof.kind = TK_EOF; eof.file = file; eof.line = line; eof.type = TY_UNKNOWN;
     push(&l, eof);
