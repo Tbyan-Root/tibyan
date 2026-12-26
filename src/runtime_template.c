@@ -23,6 +23,8 @@
 #else
 #include <unistd.h>
 #include <limits.h>
+#include <dirent.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -979,7 +981,85 @@ static TBN_UNUSED bool tbn_file_delete(TbnString *path) {
     return remove(path->data) == 0;
 }
 
+/* إنشاء مجلد وكل آبائه */
+static TBN_UNUSED bool tbn_dir_make(TbnString *path) {
+#ifdef _WIN32
+    return _mkdir(path->data) == 0 || tbn_file_exists(path);
+#else
+    char buf[4096];
+    snprintf(buf, sizeof buf, "%s", path->data);
+    size_t n = strlen(buf);
+    for (size_t i = 1; i <= n; i++) {
+        if (buf[i] == '/' || buf[i] == 0) {
+            char keep = buf[i];
+            buf[i] = 0;
+            mkdir(buf, 0777);
+            buf[i] = keep;
+        }
+    }
+    return tbn_file_exists(path);
+#endif
+}
+/* نقل/إعادة تسمية ملف (كتابة ذرّية للمخزن) */
+static TBN_UNUSED bool tbn_file_move(TbnString *from, TbnString *to) {
+    if (!from || !to) tbn_null_error();
+    if (rename(from->data, to->data) == 0) return true;
+    /* أنظمة ملفات مختلفة: انسخ ثم احذف */
+    size_t len = 0;
+    FILE *f = fopen(from->data, "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    if (sz < 0) { fclose(f); return false; }
+    rewind(f);
+    char *buf = (char *)tbn_xmalloc((size_t)sz + 1);
+    len = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    FILE *o = fopen(to->data, "wb");
+    if (!o) { free(buf); return false; }
+    fwrite(buf, 1, len, o);
+    fclose(o);
+    free(buf);
+    return remove(from->data) == 0;
+}
+/* أسماء الملفات في مجلد، بلا . و .. */
+static TBN_UNUSED TbnList *tbn_dir_list(TbnString *path) {
+    TbnList *l = tbn_list_new();
+#ifdef _WIN32
+    char pat[4096];
+    snprintf(pat, sizeof pat, "%s\\*", path->data);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+            TbnString *one = tbn_str_new(fd.cFileName);
+            tbn_list_push_raw(l, tbn_val_str(one));
+            tbn_str_release(one);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR *d = opendir(path->data);
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d))) {
+            if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+            TbnString *one = tbn_str_new(e->d_name);
+            tbn_list_push_raw(l, tbn_val_str(one));
+            tbn_str_release(one);
+        }
+        closedir(d);
+    }
+#endif
+    return l;
+}
+
 /* ---------- نصوص ---------- */
+/* طول النص بالبايتات: HTTP يحسب بالبايتات لا بالحروف */
+static TBN_UNUSED int64_t tbn_str_bytes(TbnString *s) {
+    return s ? (int64_t)s->len : 0;
+}
 static TBN_UNUSED int64_t tbn_str_len(TbnString *s) {
     int64_t n = 0;
     for (size_t i = 0; i < s->len;) {
@@ -1471,6 +1551,12 @@ static TBN_UNUSED TbnValue tbn_json_key(TbnValue v, TbnString *key) {
             "استخدم جيسون_مفتاح على قاموس ناتج من جيسون_تحليل");
     }
     return tbn_map_get(v.m, key);
+}
+static TBN_UNUSED bool tbn_json_has(TbnValue v, TbnString *key) {
+    if (v.tag != 5 || !v.m || !key) return false;
+    for (size_t i = 0; i < v.m->len; i++)
+        if (strcmp(v.m->entries[i].key->data, key->data) == 0) return true;
+    return false;
 }
 static TBN_UNUSED TbnValue tbn_json_index(TbnValue v, int64_t i) {
     if (v.tag != 4 || !v.l) {

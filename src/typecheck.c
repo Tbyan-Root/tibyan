@@ -774,9 +774,12 @@ void typecheck_program(Program *prog) {
         add_globals(&c);
         check_type_exists(&c, f->file, f->line, f->ret, f->ret_type_name);
         for (size_t i = 0; i < f->nparams; i++) {
-            if (lookup(&c, f->params[i].name))
-                tibyan_error(f->params[i].file, f->params[i].line,
-                             "اسم معامل مكرر", "اختر أسماء مختلفة للمعاملات");
+            /* المعامل يحجب المتغير العام الذي يحمل الاسم نفسه، وهو مسموح؛
+               الممنوع أن يتكرر اسمان بين معاملات الدالة نفسها */
+            for (size_t j = 0; j < i; j++)
+                if (tibyan_name_eq(f->params[j].name, f->params[i].name))
+                    tibyan_error(f->params[i].file, f->params[i].line,
+                                 "اسم معامل مكرر", "اختر أسماء مختلفة للمعاملات");
             check_type_exists(&c, f->params[i].file, f->params[i].line,
                               f->params[i].type, f->params[i].type_name);
             add_var(&c, f->params[i].name, f->params[i].type,

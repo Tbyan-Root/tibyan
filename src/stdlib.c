@@ -7,7 +7,7 @@
    ٣ مكتبات رسمية: رياضيات (٨ وحدات)، رسوميات، واجهات */
 static const char *LIBS[] = {
     "نظام", "ملفات", "نصوص", "مجموعات", "شبكة", "بيانات", "تشفير", "وقت", "حساب",
-    "رياضيات", "رسوميات", "واجهات", "ويب", "خادم", NULL
+    "رياضيات", "رسوميات", "واجهات", "ويب", "خادم", "تخزين", NULL
 };
 
 bool tibyan_is_stdlib(const char *name) {
@@ -43,8 +43,12 @@ static const Builtin BUILTINS[] = {
     B("ملفات", "وجود_ملف", "tbn_file_exists", TY_BOOL, TY_STRING),
     B("ملفات", "حذف_ملف", "tbn_file_delete", TY_BOOL, TY_STRING),
     B("ملفات", "إلحاق_ملف", "tbn_file_append", TY_BOOL, TY_STRING, TY_STRING),
+    B("ملفات", "أنشئ_مجلد", "tbn_dir_make", TY_BOOL, TY_STRING),
+    B("ملفات", "انقل_ملف", "tbn_file_move", TY_BOOL, TY_STRING, TY_STRING),
+    B("ملفات", "قائمة_ملفات", "tbn_dir_list", TY_LIST, TY_STRING),
     /* نصوص */
     B("نصوص", "طول_نص", "tbn_str_len", TY_INT, TY_STRING),
+    B("نصوص", "طول_بايتات", "tbn_str_bytes", TY_INT, TY_STRING),
     B("نصوص", "جزء_نص", "tbn_str_sub", TY_STRING, TY_STRING, TY_INT, TY_INT),
     B("نصوص", "يحتوي_نص", "tbn_str_contains", TY_BOOL, TY_STRING, TY_STRING),
     B("نصوص", "استبدال_نص", "tbn_str_replace", TY_STRING, TY_STRING, TY_STRING, TY_STRING),
@@ -89,6 +93,7 @@ static const Builtin BUILTINS[] = {
     B("بيانات", "جيسون_مفتاح", "tbn_json_key", TY_ANY, TY_ANY, TY_STRING),
     B("بيانات", "جيسون_عنصر", "tbn_json_index", TY_ANY, TY_ANY, TY_INT),
     B("بيانات", "جيسون_طول", "tbn_json_len", TY_INT, TY_ANY),
+    B("بيانات", "جيسون_فيه", "tbn_json_has", TY_BOOL, TY_ANY, TY_STRING),
     B("بيانات", "جيسون_نص", "tbn_json_escape", TY_STRING, TY_STRING),
     B("بيانات", "سطر_بيانات", "tbn_csv_line", TY_LIST, TY_STRING),
     /* تشفير */

@@ -17,7 +17,12 @@ entry = '    {"%s",\n' % lib + '\n'.join(lines) + '},\n'
 p = 'src/stdlib_tibyan.h'
 h = io.open(p, encoding='utf-8').read()
 start = h.index('    {"%s",' % lib)
-end = h.index('    {NULL, NULL}', start)
+# نهاية المدخل: أول مدخل تالٍ أو نهاية المصفوفة، لا آخر المصفوفة دائمًا
+end = len(h)
+for marker in ('    {"', '    {NULL, NULL}'):
+    i = h.find(marker, start + len('    {"%s",' % lib))
+    if i != -1 and i < end:
+        end = i
 h = h[:start] + entry + h[end:]
 io.open(p, 'w', encoding='utf-8').write(h)
 print('updated %s (%d lines)' % (lib, len(lines)))

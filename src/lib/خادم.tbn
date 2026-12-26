@@ -138,7 +138,7 @@
 دالة رد(اتصال: صحيح، كود: صحيح، نوع: نص، جسم: نص) فراغ:
     متغير رأس: نص = "HTTP/1.1 " + نص_الحالة(كود) + "\r\n"
     رأس += "Content-Type: " + نوع + "\r\n"
-    رأس += "Content-Length: " + صحيح_إلى_نص(طول_نص(جسم)) + "\r\n"
+    رأس += "Content-Length: " + صحيح_إلى_نص(طول_بايتات(جسم)) + "\r\n"
     رأس += "Connection: close\r\n"
     رأس += "Server: Tibyan\r\n"
     رأس += "X-Content-Type-Options: nosniff\r\n\r\n"
