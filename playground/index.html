@@ -51,7 +51,7 @@
   .guide{position:absolute;width:1px;border-radius:1px}
   .guide.g-ok{background:#2f6f3e}
   .guide.g-bad{background:#a3352f}
-  .elbow{position:absolute;height:1px;width:7px;border-radius:1px}
+  .elbow{position:absolute;height:1px;border-radius:1px}
   .elbow.g-ok{background:#2f6f3e}
   .elbow.g-bad{background:#a3352f}
   #out{flex:1;overflow:auto;padding:12px;margin:0;font:14px/1.6 ui-monospace,monospace;
@@ -210,32 +210,28 @@ function drawGuides(){
   const cw = measureChar() || 8;
   const lines = codeEl.value.split('\n');
   const frag = document.createDocumentFragment();
-  let prev = 0;
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
+    if (ln.trim() === '') continue;
     const lead = ln.match(/^[ \t]*/)[0].length;
-    const blank = ln.trim() === '';
-    if (!blank && lead > 0) {
-      const ok = lead % 4 === 0;
-      const levels = Math.ceil(lead / 4);
-      const cls = ok ? 'g-ok' : 'g-bad';
-      for (let L = 1; L <= levels; L++) {
-        const d = document.createElement('div');
-        d.className = 'guide ' + cls;
-        d.style.top = (padT + i * lh) + 'px';
-        d.style.height = lh + 'px';
-        d.style.right = (padR + (L - 1) * 4 * cw + cw * 0.5) + 'px';
-        frag.appendChild(d);
-      }
-      if (lead > prev) {              /* أول سطر في الكتلة: وصلة نحو النص */
-        const e = document.createElement('div');
-        e.className = 'elbow ' + cls;
-        e.style.top = (padT + i * lh + lh * 0.55) + 'px';
-        e.style.right = (padR + (levels - 1) * 4 * cw + cw * 0.5) + 'px';
-        frag.appendChild(e);
-      }
-    }
-    if (!blank) prev = lead;
+    if (!lead) continue;
+    const ok = lead % 4 === 0;
+    const cls = ok ? 'g-ok' : 'g-bad';
+    const y = padT + i * lh + lh * 0.55;      /* خط قاعدة السطر */
+    /* الساق: نازلة من السطر اللي فوق لحد قاعدة هذا السطر، بلا زيادة تحته */
+    const v = document.createElement('div');
+    v.className = 'guide ' + cls;
+    v.style.top = (y - lh) + 'px';
+    v.style.height = lh + 'px';
+    v.style.right = (padR + cw * 0.5) + 'px';
+    frag.appendChild(v);
+    /* القدم النائمة: بطول عدد المسافات نفسه */
+    const f = document.createElement('div');
+    f.className = 'elbow ' + cls;
+    f.style.top = y + 'px';
+    f.style.width = (lead * cw) + 'px';
+    f.style.right = (padR + cw * 0.5) + 'px';
+    frag.appendChild(f);
   }
   guidesEl.replaceChildren(frag);
   guidesEl.style.transform = 'translateY(' + (-codeEl.scrollTop) + 'px)';
