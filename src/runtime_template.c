@@ -1343,41 +1343,230 @@ static TBN_UNUSED TbnString *tbn_json_parse_string(const char **pp) {
     free(buf);
     return s;
 }
-static TBN_UNUSED TbnValue tbn_json_parse_value(const char **pp) {
-    const char *p = tbn_json_skip_ws(*pp);
-    TbnValue v;
+/* ---------- JSON: قراءة كاملة (مع الكائنات) وتوليد ---------- */
+#define TBN_JSON_MAX_DEPTH 128
+
+static TBN_UNUSED TbnValue tbn_json_value(const char **pp, int depth, bool *ok) {
+    TbnValue v = tbn_val_null();
+    const char *p;
+    if (!*ok) return v;
+    if (depth > TBN_JSON_MAX_DEPTH) { *ok = false; return v; }
+    p = tbn_json_skip_ws(*pp);
     if (*p == '"') {
         TbnString *s = tbn_json_parse_string(&p);
         v = tbn_val_str(s);
     } else if (*p == '[') {
-        p++;
         TbnList *l = tbn_list_new();
+        p++;
         p = tbn_json_skip_ws(p);
-        if (*p != ']') {
-            for (;;) {
-                TbnValue item = tbn_json_parse_value(&p);
-                tbn_list_push_raw(l, item);
-                tbn_value_release(item);
-                p = tbn_json_skip_ws(p);
-                if (*p == ',') { p++; continue; }
-                break;
-            }
-        }
         if (*p == ']') p++;
+        else for (;;) {
+            TbnValue item = tbn_json_value(&p, depth + 1, ok);
+            if (!*ok) break;
+            tbn_list_push_raw(l, item);
+            tbn_value_release(item);
+            p = tbn_json_skip_ws(p);
+            if (*p == ',') { p++; continue; }
+            if (*p == ']') { p++; break; }
+            *ok = false;
+            break;
+        }
         v = tbn_val_list(l);
+    } else if (*p == '{') {
+        TbnMap *m = tbn_map_new();
+        p++;
+        p = tbn_json_skip_ws(p);
+        if (*p == '}') p++;
+        else for (;;) {
+            TbnString *k;
+            TbnValue val;
+            p = tbn_json_skip_ws(p);
+            if (*p != '"') { *ok = false; break; }
+            k = tbn_json_parse_string(&p);
+            p = tbn_json_skip_ws(p);
+            if (*p != ':') { tbn_str_release(k); *ok = false; break; }
+            p++;
+            val = tbn_json_value(&p, depth + 1, ok);
+            if (!*ok) { tbn_str_release(k); break; }
+            tbn_map_set(m, k, val);
+            tbn_str_release(k);
+            tbn_value_release(val);
+            p = tbn_json_skip_ws(p);
+            if (*p == ',') { p++; continue; }
+            if (*p == '}') { p++; break; }
+            *ok = false;
+            break;
+        }
+        v = tbn_val_map(m);
     } else if (strncmp(p, "true", 4) == 0) { p += 4; v = tbn_val_bool(true); }
     else if (strncmp(p, "false", 5) == 0) { p += 5; v = tbn_val_bool(false); }
     else if (strncmp(p, "null", 4) == 0) { p += 4; v = tbn_val_null(); }
     else {
         char *end = NULL;
         double d = strtod(p, &end);
-        if (end == p) tbn_runtime_error("جيسون غير صالح", "تأكد أن النص جيسون صالح بالأرقام الغربية، بلا أرقام عربية في البيانات");
+        if (end == p) { *ok = false; return v; }
         p = end;
         v = (d == (double)(int64_t)d) ? tbn_val_int((int64_t)d) : tbn_val_double(d);
     }
     *pp = p;
     return v;
 }
+
+static TBN_UNUSED TbnValue tbn_json_parse_value(const char **pp) {
+    bool ok = true;
+    TbnValue v = tbn_json_value(pp, 0, &ok);
+    if (!ok)
+        tbn_runtime_error("نص JSON غير صالح",
+            "تأكد من الأقواس والفواصل وعلامات الاقتباس، وأن الأرقام غربية 0123456789");
+    return v;
+}
+
+/* أرقام عربية داخل بيانات JSON: خطأ شائع، ورسالة أوضح من تحليل فاشل */
+static TBN_UNUSED bool tbn_has_arabic_digits(const char *s) {
+    for (; *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == 0xD9 && (unsigned char)s[1] >= 0xA0 && (unsigned char)s[1] <= 0xA9) return true;
+        if (c == 0xDB && (unsigned char)s[1] >= 0xB0 && (unsigned char)s[1] <= 0xB9) return true;
+    }
+    return false;
+}
+
+/* يحلّل مستند JSON كاملًا ويعيد قاموسًا أو قائمة أو قيمة */
+static TBN_UNUSED TbnValue tbn_json_parse(TbnString *json) {
+    const char *p;
+    bool ok = true;
+    TbnValue v;
+    if (!json) tbn_null_error();
+    if (tbn_has_arabic_digits(json->data))
+        tbn_runtime_error("أرقام عربية داخل JSON",
+            "JSON يحتاج أرقامًا غربية 0123456789 داخل البيانات");
+    p = json->data;
+    v = tbn_json_value(&p, 0, &ok);
+    p = tbn_json_skip_ws(p);
+    if (!ok || *p)
+        tbn_runtime_error("نص JSON غير صالح",
+            "تأكد من الأقواس والفواصل وعلامات الاقتباس، وأن الأرقام غربية");
+    return v;
+}
+
+/* يفحص الصلاحية بلا إيقاف البرنامج */
+static TBN_UNUSED bool tbn_json_valid(TbnString *json) {
+    const char *p;
+    bool ok = true;
+    TbnValue v;
+    if (!json) return false;
+    if (tbn_has_arabic_digits(json->data)) return false;
+    p = json->data;
+    v = tbn_json_value(&p, 0, &ok);
+    p = tbn_json_skip_ws(p);
+    if (!ok || *p) return false;
+    tbn_value_release(v);
+    return true;
+}
+
+/* قراءة قيم JSON المحلَّلة: مفتاح وعنصر وطول، تعمل على «أي» */
+static TBN_UNUSED TbnValue tbn_json_key(TbnValue v, TbnString *key) {
+    if (v.tag != 5 || !v.m) {
+        tbn_runtime_error("القيمة ليست كائن JSON",
+            "استخدم جيسون_مفتاح على قاموس ناتج من جيسون_تحليل");
+    }
+    return tbn_map_get(v.m, key);
+}
+static TBN_UNUSED TbnValue tbn_json_index(TbnValue v, int64_t i) {
+    if (v.tag != 4 || !v.l) {
+        tbn_runtime_error("القيمة ليست قائمة JSON",
+            "استخدم جيسون_عنصر على قائمة ناتجة من جيسون_تحليل");
+    }
+    if (i < 0 || (size_t)i >= v.l->len) {
+        tbn_runtime_error("فهرس خارج حدود قائمة JSON", "تأكد من الفهرس، فهو يبدأ من ٠");
+    }
+    TbnValue item = v.l->items[i];
+    tbn_value_retain(item);
+    return item;
+}
+static TBN_UNUSED int64_t tbn_json_len(TbnValue v) {
+    if (v.tag == 4 && v.l) return (int64_t)v.l->len;
+    if (v.tag == 5 && v.m) return (int64_t)v.m->len;
+    if (v.tag == 3 && v.s) return (int64_t)v.s->len;
+    return 0;
+}
+
+/* ---------- توليد JSON من أي قيمة ---------- */
+typedef struct { char *p; size_t n, cap; } TbnJOut;
+
+static TBN_UNUSED void tbn_jout_put(TbnJOut *o, const char *s, size_t n) {
+    if (o->n + n + 1 > o->cap) {
+        size_t cap = o->cap ? o->cap : 64;
+        while (cap < o->n + n + 1) cap *= 2;
+        o->p = o->p ? (char *)tbn_xrealloc(o->p, cap) : (char *)tbn_xmalloc(cap);
+        o->cap = cap;
+    }
+    memcpy(o->p + o->n, s, n);
+    o->n += n;
+    o->p[o->n] = 0;
+}
+static TBN_UNUSED void tbn_jout_str(TbnJOut *o, const char *s) { tbn_jout_put(o, s, strlen(s)); }
+static TBN_UNUSED void tbn_jout_esc(TbnJOut *o, const char *s, size_t n) {
+    char buf[8];
+    tbn_jout_str(o, "\"");
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        switch (c) {
+        case '"': tbn_jout_str(o, "\\\""); break;
+        case '\\': tbn_jout_str(o, "\\\\"); break;
+        case '\n': tbn_jout_str(o, "\\n"); break;
+        case '\r': tbn_jout_str(o, "\\r"); break;
+        case '\t': tbn_jout_str(o, "\\t"); break;
+        case '\b': tbn_jout_str(o, "\\b"); break;
+        case '\f': tbn_jout_str(o, "\\f"); break;
+        default:
+            if (c < 0x20) { snprintf(buf, sizeof buf, "\\u%04x", (unsigned)c); tbn_jout_str(o, buf); }
+            else tbn_jout_put(o, (const char *)&c, 1);
+        }
+    }
+    tbn_jout_str(o, "\"");
+}
+static TBN_UNUSED void tbn_jout_val(TbnJOut *o, TbnValue v, int depth) {
+    char buf[64];
+    if (depth > TBN_JSON_MAX_DEPTH) { tbn_jout_str(o, "null"); return; }
+    switch (v.tag) {
+    case 0: snprintf(buf, sizeof buf, "%" PRId64, v.i); tbn_jout_str(o, buf); break;
+    case 1: snprintf(buf, sizeof buf, "%.15g", v.d); tbn_jout_str(o, buf); break;
+    case 2: tbn_jout_str(o, v.b ? "true" : "false"); break;
+    case 3:
+        if (v.s) tbn_jout_esc(o, v.s->data, v.s->len);
+        else tbn_jout_str(o, "\"\"");
+        break;
+    case 4:
+        tbn_jout_str(o, "[");
+        if (v.l) for (size_t i = 0; i < v.l->len; i++) {
+            if (i) tbn_jout_str(o, ",");
+            tbn_jout_val(o, v.l->items[i], depth + 1);
+        }
+        tbn_jout_str(o, "]");
+        break;
+    case 5:
+        tbn_jout_str(o, "{");
+        if (v.m) for (size_t i = 0; i < v.m->len; i++) {
+            if (i) tbn_jout_str(o, ",");
+            tbn_jout_esc(o, v.m->entries[i].key->data, v.m->entries[i].key->len);
+            tbn_jout_str(o, ":");
+            tbn_jout_val(o, v.m->entries[i].value, depth + 1);
+        }
+        tbn_jout_str(o, "}");
+        break;
+    default: tbn_jout_str(o, "null");
+    }
+}
+static TBN_UNUSED TbnString *tbn_json_stringify(TbnValue v) {
+    TbnJOut o = {0};
+    tbn_jout_put(&o, "", 0);
+    tbn_jout_val(&o, v, 0);
+    TbnString *s = tbn_str_new_len(o.p ? o.p : "", o.n);
+    free(o.p);
+    return s;
+}
+
 static TBN_UNUSED TbnValue tbn_json_get(TbnString *json, TbnString *key) {
     if (!json || !key) tbn_null_error();
     tbn_data_check_digits(json->data, true);
@@ -1544,6 +1733,51 @@ static TBN_UNUSED TbnString *tbn_base64_decode(TbnString *s) {
 }
 
 /* ---------- شبكة: HTTP GET ---------- */
+/* ---------- ترميز الروابط: %D8%A3 ← أ ---------- */
+static TBN_UNUSED int tbn_hexval(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+static TBN_UNUSED TbnString *tbn_url_decode(TbnString *s) {
+    if (!s) tbn_null_error();
+    char *buf = (char *)tbn_xmalloc(s->len + 1);
+    size_t n = 0;
+    for (size_t i = 0; i < s->len; i++) {
+        char c = s->data[i];
+        if (c == '+') { buf[n++] = ' '; continue; }
+        if (c == '%' && i + 2 < s->len) {
+            int h = tbn_hexval(s->data[i + 1]), l = tbn_hexval(s->data[i + 2]);
+            if (h >= 0 && l >= 0) { buf[n++] = (char)(h * 16 + l); i += 2; continue; }
+        }
+        buf[n++] = c;
+    }
+    TbnString *out = tbn_str_new_len(buf, n);
+    free(buf);
+    return out;
+}
+static TBN_UNUSED TbnString *tbn_url_encode(TbnString *s) {
+    if (!s) tbn_null_error();
+    static const char hex[] = "0123456789ABCDEF";
+    char *buf = (char *)tbn_xmalloc(s->len * 3 + 1);
+    size_t n = 0;
+    for (size_t i = 0; i < s->len; i++) {
+        unsigned char c = (unsigned char)s->data[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+            buf[n++] = (char)c;
+        } else {
+            buf[n++] = '%';
+            buf[n++] = hex[c >> 4];
+            buf[n++] = hex[c & 15];
+        }
+    }
+    TbnString *out = tbn_str_new_len(buf, n);
+    free(buf);
+    return out;
+}
+
 /* ---- مقابس TCP: خادم يفتح منفذًا، وعميل يتصل به، ورسائل سطرًا سطرًا ---- */
 #ifdef _WIN32
 typedef int tbn_socklen;
@@ -1684,6 +1918,42 @@ static TBN_UNUSED bool tbn_sock_send(int64_t fd, TbnString *s) {
     }
     char nl = '\n';
     return send((int)fd, &nl, 1, 0) == 1;
+}
+
+/* يرسل نصًا كما هو بلا إضافة سطر جديد، لأجسام HTTP */
+static TBN_UNUSED bool tbn_sock_send_raw(int64_t fd, TbnString *s) {
+    const char *p = s->data;
+    size_t n = s->len;
+    while (n > 0) {
+        int w = (int)send((int)fd, p, n, 0);
+        if (w <= 0) return false;
+        p += w;
+        n -= (size_t)w;
+    }
+    return true;
+}
+
+/* يستقبل عددًا محدودًا من البايتات كما هي، لأجسام HTTP الثنائية */
+static TBN_UNUSED TbnString *tbn_sock_recv_n(int64_t fd, int64_t want) {
+    TbnSockLine *s = tbn_sock_slot(fd);
+    size_t need = want > 0 ? (size_t)want : 0;
+    size_t have = s->len - s->pos;
+    char *buf = (char *)tbn_xmalloc(need + 1);
+    size_t got = 0;
+    if (have > 0) {
+        size_t take = have < need ? have : need;
+        memcpy(buf, s->buf + s->pos, take);
+        got = take;
+        s->pos += take;
+    }
+    while (got < need) {
+        int r = (int)recv((int)fd, buf + got, need - got, 0);
+        if (r <= 0) break;
+        got += (size_t)r;
+    }
+    TbnString *out = tbn_str_new_len(buf, got);
+    free(buf);
+    return out;
 }
 
 /* يستقبل سطرًا واحدًا. يعيد نصًا فارغًا حين يُغلق الطرف الآخر أو ينتهي الوقت */

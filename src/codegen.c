@@ -24,6 +24,23 @@ char *mangle_name(const char *name) {
     return out;
 }
 
+/* اسم الدالة في C منفصل عن أسماء المتغيرات: متغير باسم دالة لا يصادمها */
+char *mangle_fn(const char *name) {
+    char nb[208];
+    tibyan_norm_ar(name, nb, sizeof nb);
+    size_t n = strlen(nb);
+    char *out = tibyan_xmalloc(8 + n * 2 + 1);
+    memcpy(out, "tbn_fn_", 7);
+    static const char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)nb[i];
+        out[7 + i * 2] = hex[c >> 4];
+        out[7 + i * 2 + 1] = hex[c & 15];
+    }
+    out[7 + n * 2] = 0;
+    return out;
+}
+
 static const char *c_type(Type t) {
     switch (t) {
     case TY_INT: return "int64_t";
@@ -528,7 +545,7 @@ static void gen_expr(Expr *e) {
         if (bi) {
             fprintf(O, "%s(", bi->csym);
         } else {
-            char *m = mangle_name(e->str);
+            char *m = mangle_fn(e->str);
             fprintf(O, "%s(", m); tibyan_xfree(m);
         }
         for (size_t i = 0; i < e->nargs; i++) {
@@ -1230,7 +1247,7 @@ static void gen_stmts(Stmt *s, Type ret) {
 #include "runtime_text.h"
 
 static void gen_func_signature(Func *f, bool proto) {
-    char *m = mangle_name(f->name);
+    char *m = mangle_fn(f->name);
     if (f->extern_symbol) {
         /* FFI: declare the C symbol; wrapper generated separately */
         fprintf(O, "extern %s %s(",

@@ -7,7 +7,7 @@
    ٣ مكتبات رسمية: رياضيات (٨ وحدات)، رسوميات، واجهات */
 static const char *LIBS[] = {
     "نظام", "ملفات", "نصوص", "مجموعات", "شبكة", "بيانات", "تشفير", "وقت", "حساب",
-    "رياضيات", "رسوميات", "واجهات", "ويب", NULL
+    "رياضيات", "رسوميات", "واجهات", "ويب", "خادم", NULL
 };
 
 bool tibyan_is_stdlib(const char *name) {
@@ -70,15 +70,25 @@ static const Builtin BUILTINS[] = {
     B("مجموعات", "احذف_قاموس", "tbn_map_delete", TY_BOOL, TY_MAP, TY_STRING),
     /* شبكة */
     B("شبكة", "جلب_رابط", "tbn_net_get", TY_STRING, TY_STRING),
+    B("شبكة", "فك_ترميز_رابط", "tbn_url_decode", TY_STRING, TY_STRING),
+    B("شبكة", "ترميز_رابط", "tbn_url_encode", TY_STRING, TY_STRING),
     B("شبكة", "افتح_منفذ", "tbn_sock_listen", TY_INT, TY_INT),
     B("شبكة", "منفذ_المقبس", "tbn_sock_port", TY_INT, TY_INT),
     B("شبكة", "انتظر_اتصال", "tbn_sock_accept", TY_INT, TY_INT),
     B("شبكة", "اتصل_بمنفذ", "tbn_sock_connect", TY_INT, TY_STRING, TY_INT),
     B("شبكة", "أرسل_نص", "tbn_sock_send", TY_BOOL, TY_INT, TY_STRING),
+    B("شبكة", "أرسل_بايتات", "tbn_sock_send_raw", TY_BOOL, TY_INT, TY_STRING),
     B("شبكة", "استقبل_نص", "tbn_sock_recv", TY_STRING, TY_INT),
+    B("شبكة", "استقبل_بايتات", "tbn_sock_recv_n", TY_STRING, TY_INT, TY_INT),
     B("شبكة", "أغلق_مقبس", "tbn_sock_close", TY_VOID, TY_INT),
     /* بيانات */
     B("بيانات", "جيسون_قيمة", "tbn_json_get", TY_ANY, TY_STRING, TY_STRING),
+    B("بيانات", "جيسون_تحليل", "tbn_json_parse", TY_ANY, TY_STRING),
+    B("بيانات", "جيسون_توليد", "tbn_json_stringify", TY_STRING, TY_ANY),
+    B("بيانات", "جيسون_سليم", "tbn_json_valid", TY_BOOL, TY_STRING),
+    B("بيانات", "جيسون_مفتاح", "tbn_json_key", TY_ANY, TY_ANY, TY_STRING),
+    B("بيانات", "جيسون_عنصر", "tbn_json_index", TY_ANY, TY_ANY, TY_INT),
+    B("بيانات", "جيسون_طول", "tbn_json_len", TY_INT, TY_ANY),
     B("بيانات", "جيسون_نص", "tbn_json_escape", TY_STRING, TY_STRING),
     B("بيانات", "سطر_بيانات", "tbn_csv_line", TY_LIST, TY_STRING),
     /* تشفير */
