@@ -40,7 +40,9 @@ playground/playground: playground/server.c
 	$(CC) $(CFLAGS) -o $@ $<
 
 playground: tibyan playground/playground
-	@echo "افتح http://127.0.0.1:8787"
+	@echo "بلاي جراوند تبيان على http://127.0.0.1:8787"
+	@( sleep 1; if command -v xdg-open >/dev/null 2>&1; then xdg-open http://127.0.0.1:8787 >/dev/null 2>&1 || true; \
+	   elif command -v open >/dev/null 2>&1; then open http://127.0.0.1:8787 >/dev/null 2>&1 || true; fi ) &
 	./playground/playground --root . --tibyan ./tibyan --port 8787
 
 .PHONY: playground
