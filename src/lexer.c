@@ -1,0 +1,421 @@
+#include "lexer.h"
+#include <ctype.h>
+#include <errno.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---------- سجل تتبع تخصيصات المترجم (arena) ----------
+   جدول تجزئة بمجموعة مؤشرات: كل تخصيص أثناء الترجمة مسجّل،
+   وtibyan_arena_end تحرر الباقي كله دفعة واحدة. المحرر لا يفعّله. */
+static void **arena_table = NULL;
+static size_t arena_cap = 0, arena_len = 0;
+static bool arena_on = false;
+#define ARENA_TOMB ((void *)(uintptr_t)1)
+static size_t arena_hash(void *p) {
+    uintptr_t x = (uintptr_t)p >> 4;
+    x ^= x >> 16; x *= (uintptr_t)0x9E3779B97F4A7C15ULL; x ^= x >> 29;
+    return (size_t)x;
+}
+static void arena_grow(void) {
+    size_t ncap = arena_cap ? arena_cap * 2 : 1024;
+    void **nt = calloc(ncap, sizeof(void *));
+    if (!nt) { fprintf(stderr, "خطأ: نفدت الذاكرة\n"); exit(1); }
+    for (size_t i = 0; i < arena_cap; i++) {
+        void *p = arena_table[i];
+        if (!p || p == ARENA_TOMB) continue;
+        size_t j = arena_hash(p) & (ncap - 1);
+        while (nt[j]) j = (j + 1) & (ncap - 1);
+        nt[j] = p;
+    }
+    free(arena_table);
+    arena_table = nt; arena_cap = ncap;
+}
+static void arena_add(void *p) {
+    if (!arena_on || !p) return;
+    if ((arena_len + 1) * 10 >= arena_cap * 7) arena_grow();
+    size_t j = arena_hash(p) & (arena_cap - 1);
+    size_t tomb = (size_t)-1;
+    while (arena_table[j]) {
+        if (arena_table[j] == p) return;
+        if (arena_table[j] == ARENA_TOMB && tomb == (size_t)-1) tomb = j;
+        j = (j + 1) & (arena_cap - 1);
+    }
+    arena_table[tomb != (size_t)-1 ? tomb : j] = p;
+    arena_len++;
+}
+static void arena_remove(void *p) {
+    if (!arena_on || !p || !arena_cap) return;
+    size_t j = arena_hash(p) & (arena_cap - 1);
+    while (arena_table[j]) {
+        if (arena_table[j] == p) {
+            arena_table[j] = ARENA_TOMB;
+            arena_len--;
+            return;
+        }
+        j = (j + 1) & (arena_cap - 1);
+    }
+}
+void tibyan_arena_begin(void) { arena_on = true; }
+void tibyan_arena_end(void) {
+    for (size_t i = 0; i < arena_cap; i++) {
+        void *p = arena_table[i];
+        if (p && p != ARENA_TOMB) free(p);
+    }
+    free(arena_table);
+    arena_table = NULL; arena_cap = 0; arena_len = 0; arena_on = false;
+}
+/* رقم سطر/عمود بالأرقام العربية المشرقية (قاعدة الأرقام) */
+void tibyan_arabic_number(long long v, char *out, size_t cap) {
+    char tmp[32]; int n = 0; bool neg = v < 0;
+    unsigned long long u = neg ? (unsigned long long)(-(v + 1)) + 1 : (unsigned long long)v;
+    if (u == 0) tmp[n++] = '0';
+    while (u) { tmp[n++] = (char)('0' + (u % 10)); u /= 10; }
+    size_t w = 0;
+    if (neg && w + 1 < cap) out[w++] = '-';
+    while (n > 0 && w + 3 < cap) {
+        int d = tmp[--n] - '0';
+        out[w++] = (char)0xD9; out[w++] = (char)(0xA0 + d);
+    }
+    if (cap) out[w] = 0;
+}
+void tibyan_error(const char *file, int line, const char *what, const char *fix) {
+    char ln[64]; tibyan_arabic_number(line > 0 ? line : 1, ln, sizeof ln);
+    fprintf(stderr, "خطأ في ملف «%s»، في السطر %s: %s\nالإصلاح: %s\n",
+            file ? file : "?", ln, what, fix);
+    tibyan_arena_end(); /* لا تسرب حتى في مسار الخطأ */
+    exit(1);
+}
+void *tibyan_xmalloc(size_t n) {
+    void *p = malloc(n ? n : 1);
+    if (!p) { fprintf(stderr, "خطأ: نفدت الذاكرة\n"); exit(1); }
+    arena_add(p);
+    return p;
+}
+void *tibyan_xrealloc(void *p, size_t n) {
+    arena_remove(p);
+    void *q = realloc(p, n ? n : 1);
+    if (!q) { fprintf(stderr, "خطأ: نفدت الذاكرة\n"); exit(1); }
+    arena_add(q);
+    return q;
+}
+void tibyan_xfree(void *p) {
+    arena_remove(p);
+    free(p);
+}
+char *tibyan_xstrdup(const char *s) { return tibyan_xstrndup(s, strlen(s)); }
+char *tibyan_xstrndup(const char *s, size_t n) {
+    char *p = tibyan_xmalloc(n + 1);
+    memcpy(p, s, n); p[n] = 0;
+    return p;
+}
+
+const char *token_kind_ar(TokenKind k) {
+    switch (k) {
+    case TK_EOF: return "نهاية الملف";
+    case TK_IDENT: return "اسم";
+    case TK_INT: case TK_DOUBLE: return "عدد";
+    case TK_STRING: return "نص";
+    case TK_LPAREN: return "«(»";
+    case TK_RPAREN: return "«)»";
+    case TK_LBRACE: return "«{»";
+    case TK_RBRACE: return "«}»";
+    case TK_COMMA: return "فاصلة";
+    case TK_COLON: return "«:»";
+    case TK_ASSIGN: return "«=»";
+    case TK_ARROW: return "«->»";
+    case TK_VAR: return "«متغير»";
+    case TK_CONST: return "«ثابت»";
+    case TK_FUNC: return "«دالة»";
+    case TK_RETURN: return "«أرجع»";
+    case TK_IF: return "«لو»";
+    case TK_ELSE: return "«وإلا»";
+    case TK_WHILE: return "«طالما»";
+    case TK_PRINT: return "«اطبع»";
+    case TK_WRITE: return "«اكتب»";
+    case TK_IMPORT: return "«استورد»";
+    case TK_FOREACH: return "«لكل»";
+    case TK_IN: return "«في»";
+    case TK_TYPE: return "نوع";
+    case TK_TRUE: return "«صح»";
+    case TK_FALSE: return "«خطأ»";
+    case TK_NULL: return "«عدم»";
+    case TK_LBRACKET: return "«[»";
+    case TK_RBRACKET: return "«]»";
+    case TK_SEMI: return "«؛»";
+    default: return "رمز";
+    }
+}
+
+static void push(TokenList *l, Token t) {
+    if (l->n == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 64;
+        l->toks = tibyan_xrealloc(l->toks, l->cap * sizeof(Token));
+    }
+    l->toks[l->n++] = t;
+}
+
+static bool is_ident_start(unsigned char c) {
+    return c >= 0x80 || isalpha(c) || c == '_';
+}
+static bool is_ident_part(unsigned char c) {
+    return c >= 0x80 || isalnum(c) || c == '_';
+}
+
+typedef struct { const char *kw; TokenKind kind; Type type; } Keyword;
+static const Keyword KEYWORDS[] = {
+    {"متغير", TK_VAR, TY_UNKNOWN},
+    {"صحيح", TK_TYPE, TY_INT},
+    {"عشري", TK_TYPE, TY_DOUBLE},
+    {"منطقي", TK_TYPE, TY_BOOL},
+    {"فراغ", TK_TYPE, TY_VOID},
+    {"نص", TK_TYPE, TY_STRING},
+    {"قائمة", TK_TYPE, TY_LIST},
+    {"أي", TK_TYPE, TY_ANY},
+    {"قاموس", TK_TYPE, TY_MAP},
+    {"صح", TK_TRUE, TY_UNKNOWN},
+    {"خطأ", TK_FALSE, TY_UNKNOWN},
+    {"خطا", TK_FALSE, TY_UNKNOWN},
+    {"دالة", TK_FUNC, TY_UNKNOWN},
+    {"أرجع", TK_RETURN, TY_UNKNOWN},
+    {"ارجع", TK_RETURN, TY_UNKNOWN},
+    {"لو", TK_IF, TY_UNKNOWN},
+    {"وإلا", TK_ELSE, TY_UNKNOWN},
+    {"والا", TK_ELSE, TY_UNKNOWN},
+    {"طالما", TK_WHILE, TY_UNKNOWN},
+    {"اطبع", TK_PRINT, TY_UNKNOWN},
+    {"استورد", TK_IMPORT, TY_UNKNOWN},
+    {"لكل", TK_FOREACH, TY_UNKNOWN},
+    {"في", TK_IN, TY_UNKNOWN},
+    {"خارجي", TK_EXTERN, TY_UNKNOWN},
+    {"كسر", TK_BREAK, TY_UNKNOWN},
+    {"استمر", TK_CONTINUE, TY_UNKNOWN},
+    {"ثابت", TK_CONST, TY_UNKNOWN},
+    {"اختر", TK_SWITCH, TY_UNKNOWN},
+    {"حالة", TK_CASE, TY_UNKNOWN},
+    {"افتراضي", TK_DEFAULT, TY_UNKNOWN},
+    {"حاول", TK_TRY, TY_UNKNOWN},
+    {"التقط", TK_CATCH, TY_UNKNOWN},
+    {"افعل", TK_DO, TY_UNKNOWN},
+    {"بنية", TK_STRUCT, TY_UNKNOWN},
+    {"تعداد", TK_ENUM, TY_UNKNOWN},
+    {"عدم", TK_NULL, TY_UNKNOWN},
+    {"اكتب", TK_WRITE, TY_UNKNOWN},
+    {"خطوة", TK_STEP, TY_UNKNOWN},
+    {"و", TK_AND, TY_UNKNOWN},
+    {"أو", TK_OR, TY_UNKNOWN},
+    {"او", TK_OR, TY_UNKNOWN},
+    {"ليس", TK_NOT, TY_UNKNOWN},
+    {NULL, TK_EOF, TY_UNKNOWN}
+};
+
+TokenList lex_source(const char *file, const char *src) {
+    TokenList l = {0};
+    const unsigned char *s = (const unsigned char *)src;
+    size_t i = 0;
+    int line = 1;
+    /* skip UTF-8 BOM */
+    if (s[0] == 0xEF && s[1] == 0xBB && s[2] == 0xBF) i = 3;
+    while (s[i]) {
+        unsigned char c = s[i];
+        if (c == '\n') { line++; i++; continue; }
+        if (c == ' ' || c == '\t' || c == '\r') { i++; continue; }
+        if ((c == '/' && s[i+1] == '/') || c == '#') { while (s[i] && s[i] != '\n') i++; continue; }
+        if (c == '/' && s[i+1] == '*') {
+            int start = line; i += 2;
+            while (s[i] && !(s[i] == '*' && s[i+1] == '/')) { if (s[i] == '\n') line++; i++; }
+            if (!s[i]) tibyan_error(file, start, "تعليق غير مغلق", "أغلق التعليق بـ */");
+            i += 2; continue;
+        }
+        Token t; memset(&t, 0, sizeof t); t.file = file; t.line = line; t.type = TY_UNKNOWN;
+        /* Arabic comma ، (U+060C) and semicolon ؛ (U+061B) */
+        if (c == 0xD8 && s[i+1] == 0x8C) { t.kind = TK_COMMA; i += 2; push(&l, t); continue; }
+        if (c == 0xD8 && s[i+1] == 0x9B) { t.kind = TK_SEMI; i += 2; push(&l, t); continue; }
+        /* أرقام (قاعدة الأرقام): العربية المشرقية ٠-٩ هي الافتراضية،
+           والغربية 0-9 مقبولة دائمًا، ويجوز الخلط في الملف نفسه.
+           الفاصلة العشرية ٫، وفاصل الآلاف ٬ يُهمَل، و٪ نسبة مئوية
+           لاحقة (٥٠٪ = ٠٫٥)، وبادئتا 0x/٠x و0b/٠b. الكل يُحوَّل هنا
+           إلى تمثيل داخلي واحد قبل توليد C. */
+        bool arabic_digit = (c == 0xD9 && s[i+1] >= 0xA0 && s[i+1] <= 0xA9);
+        if (isdigit(c) || arabic_digit) {
+            char norm[128]; size_t nn = 0; bool isdbl = false;
+            /* قيمة الرقم عند الموضع أو -1، وطوله بالبايتات */
+            #define DIGIT_AT(pos) (isdigit(s[pos]) ? s[pos] - '0' : \
+                (s[pos] == 0xD9 && s[pos+1] >= 0xA0 && s[pos+1] <= 0xA9) \
+                    ? s[pos+1] - 0xA0 : -1)
+            #define DIGIT_LEN(pos) (isdigit(s[pos]) ? 1 : 2)
+            int first = DIGIT_AT(i);
+            size_t after_first = i + (size_t)DIGIT_LEN(i);
+            if (first == 0 && (s[after_first] == 'x' || s[after_first] == 'X' ||
+                               s[after_first] == 'b' || s[after_first] == 'B')) {
+                int base = (s[after_first] == 'x' || s[after_first] == 'X') ? 16 : 2;
+                i = after_first + 1;
+                bool any = false;
+                for (;;) {
+                    int d = DIGIT_AT(i);
+                    if (d >= 0) {
+                        if (base == 2 && d > 1)
+                            tibyan_error(file, line, "رقم ثنائي غير صالح", "استخدم ٠ و١ فقط بعد ٠b");
+                        if (nn + 1 < sizeof norm) norm[nn++] = (char)('0' + d);
+                        i += (size_t)DIGIT_LEN(i); any = true;
+                    } else if (base == 16 && isxdigit(s[i]) && !isdigit(s[i])) {
+                        if (nn + 1 < sizeof norm) norm[nn++] = (char)s[i];
+                        i++; any = true;
+                    } else if (s[i] == '_' || (s[i] == 0xD9 && s[i+1] == 0xAC)) {
+                        i += s[i] == '_' ? 1 : 2; /* فاصل آلاف يُهمَل */
+                    } else break;
+                }
+                if (!any) tibyan_error(file, line, "عدد ناقص بعد ٠x/٠b", "اكتب أرقامًا بعد البادئة");
+                norm[nn] = 0;
+                errno = 0;
+                long long v = strtoll(norm, NULL, base);
+                if (errno == ERANGE)
+                    tibyan_error(file, line, "عدد صحيح خارج النطاق", "استخدم عددًا أصغر");
+                t.kind = TK_INT; t.ival = (int64_t)v;
+                push(&l, t); continue;
+            }
+            for (;;) {
+                int d = DIGIT_AT(i);
+                if (d >= 0) {
+                    if (nn + 1 < sizeof norm) norm[nn++] = (char)('0' + d);
+                    i += (size_t)DIGIT_LEN(i);
+                } else if (s[i] == '_' || (s[i] == 0xD9 && s[i+1] == 0xAC)) {
+                    i += s[i] == '_' ? 1 : 2; /* ٬ فاصل آلاف مقبول ومُهمَل */
+                } else break;
+            }
+            bool arabic_dot = (s[i] == 0xD9 && s[i+1] == 0xAB); /* ٫ */
+            if ((s[i] == '.' && DIGIT_AT(i + 1) >= 0) || arabic_dot) {
+                isdbl = true;
+                if (nn + 1 < sizeof norm) norm[nn++] = '.';
+                i += arabic_dot ? 2 : 1;
+                for (;;) {
+                    int d = DIGIT_AT(i);
+                    if (d >= 0) {
+                        if (nn + 1 < sizeof norm) norm[nn++] = (char)('0' + d);
+                        i += (size_t)DIGIT_LEN(i);
+                    } else if (s[i] == '_' || (s[i] == 0xD9 && s[i+1] == 0xAC)) {
+                        i += s[i] == '_' ? 1 : 2;
+                    } else break;
+                }
+            }
+            if (s[i] == 'e' || s[i] == 'E') {
+                size_t j = i + 1;
+                if (s[j] == '+' || s[j] == '-') j++;
+                if (DIGIT_AT(j) >= 0) {
+                    isdbl = true;
+                    if (nn + 1 < sizeof norm) norm[nn++] = 'e';
+                    i++;
+                    if (s[i] == '+' || s[i] == '-') {
+                        if (nn + 1 < sizeof norm) norm[nn++] = (char)s[i];
+                        i++;
+                    }
+                    while (DIGIT_AT(i) >= 0) {
+                        if (nn + 1 < sizeof norm)
+                            norm[nn++] = (char)('0' + DIGIT_AT(i));
+                        i += (size_t)DIGIT_LEN(i);
+                    }
+                }
+            }
+            bool percent = (s[i] == 0xD9 && s[i+1] == 0xAA); /* ٪ */
+            if (percent) { isdbl = true; i += 2; }
+            norm[nn] = 0;
+            errno = 0;
+            if (isdbl) {
+                t.kind = TK_DOUBLE; t.dval = strtod(norm, NULL);
+                if (percent) t.dval /= 100.0;
+                if (errno == ERANGE || !isfinite(t.dval))
+                    tibyan_error(file, line, "عدد عشري خارج النطاق", "استخدم عددًا عشريًا أصغر");
+            } else {
+                t.kind = TK_INT;
+                long long v = strtoll(norm, NULL, 10);
+                if (errno == ERANGE)
+                    tibyan_error(file, line, "عدد صحيح خارج النطاق", "استخدم عددًا صحيحًا أصغر أو نوع عشري");
+                t.ival = (int64_t)v;
+            }
+            #undef DIGIT_AT
+            #undef DIGIT_LEN
+            push(&l, t); continue;
+        }
+        if (c == '$' && s[i+1] == '"') {
+            /* نص مدمج $"...{تعبير}..." يُحفظ خامًا ويفككه المحلل */
+            i += 2; size_t cap = 64, n = 0; char *buf = tibyan_xmalloc(cap);
+            while (s[i] && s[i] != '"') {
+                if (s[i] == '\n') tibyan_error(file, line, "نص غير مغلق", "أغلق النص قبل نهاية السطر");
+                if (n + 2 > cap) { cap *= 2; buf = tibyan_xrealloc(buf, cap); }
+                buf[n++] = (char)s[i++];
+            }
+            if (!s[i]) tibyan_error(file, line, "نص غير مغلق", "أضف علامة اقتباس");
+            i++; buf[n] = 0;
+            t.kind = TK_INTERP_STRING; t.text = buf; push(&l, t); continue;
+        }
+        if (c == '"') {
+            i++; size_t cap = 32, n = 0; char *buf = tibyan_xmalloc(cap);
+            while (s[i] && s[i] != '"') {
+                unsigned char ch = s[i];
+                if (ch == '\n') tibyan_error(file, line, "نص غير مغلق", "أغلق النص بعلامة اقتباس قبل نهاية السطر");
+                if (ch == '\\' && s[i+1]) {
+                    i++;
+                    ch = s[i] == 'n' ? '\n' : s[i] == 't' ? '\t' : s[i];
+                }
+                if (n + 2 > cap) { cap *= 2; buf = tibyan_xrealloc(buf, cap); }
+                buf[n++] = (char)ch; i++;
+            }
+            if (!s[i]) tibyan_error(file, line, "نص غير مغلق", "أضف علامة اقتباس لإغلاق النص");
+            i++; buf[n] = 0;
+            t.kind = TK_STRING; t.text = buf; push(&l, t); continue;
+        }
+        if (is_ident_start(c)) {
+            size_t start = i;
+            while (is_ident_part(s[i])) {
+                /* Arabic punctuation ، ؛ ؟ ends an identifier */
+                if (s[i] == 0xD8 && (s[i+1] == 0x8C || s[i+1] == 0x9B)) break;
+                if (s[i] == 0xD8 && s[i+1] == 0x9F) break;
+                i++;
+            }
+            char *txt = tibyan_xstrndup((const char *)s + start, i - start);
+            bool found = false;
+            for (int k = 0; KEYWORDS[k].kw; k++) {
+                if (strcmp(txt, KEYWORDS[k].kw) == 0) {
+                    t.kind = KEYWORDS[k].kind; t.type = KEYWORDS[k].type; found = true; break;
+                }
+            }
+            if (!found) { t.kind = TK_IDENT; t.text = txt; } else tibyan_xfree(txt);
+            push(&l, t); continue;
+        }
+        /* operators / punctuation */
+        struct { const char *op; TokenKind kind; } ops[] = {
+            {"->", TK_ARROW}, {"==", TK_EQ}, {"!=", TK_NE}, {"<=", TK_LE}, {"..", TK_DOTDOT},
+            {"+=", TK_PLUSEQ}, {"-=", TK_MINUSEQ}, {"*=", TK_STAREQ}, {"/=", TK_SLASHEQ},
+            {"%=", TK_PERCENTEQ}, {"++", TK_INC}, {"--", TK_DEC},
+            {"<<", TK_SHL}, {">>", TK_SHR},
+            {">=", TK_GE}, {"&&", TK_AND}, {"||", TK_OR},
+            {"(", TK_LPAREN}, {")", TK_RPAREN}, {"{", TK_LBRACE}, {"}", TK_RBRACE},
+            {"[", TK_LBRACKET}, {"]", TK_RBRACKET},
+            {",", TK_COMMA}, {";", TK_SEMI}, {":", TK_COLON}, {"=", TK_ASSIGN},
+            {"+", TK_PLUS}, {"-", TK_MINUS}, {"*", TK_STAR}, {"/", TK_SLASH},
+            {"^", TK_CARET}, {"<", TK_LT}, {">", TK_GT}, {"!", TK_NOT},
+            {"%", TK_PERCENT}, {"&", TK_AMP}, {"|", TK_PIPE}, {"~", TK_TILDE},
+            {"?", TK_QUESTION}, {".", TK_DOT},
+            {NULL, TK_EOF}
+        };
+        bool matched = false;
+        for (int k = 0; ops[k].op; k++) {
+            size_t len = strlen(ops[k].op);
+            if (strncmp((const char *)s + i, ops[k].op, len) == 0) {
+                t.kind = ops[k].kind; i += len; matched = true; break;
+            }
+        }
+        if (!matched) {
+            char msg[96];
+            snprintf(msg, sizeof msg, "رمز غير معروف: %c", c >= 32 && c < 127 ? c : '?');
+            tibyan_error(file, line, msg, "احذف هذا الرمز أو استبدله برمز صحيح");
+        }
+        push(&l, t);
+    }
+    Token eof; memset(&eof, 0, sizeof eof);
+    eof.kind = TK_EOF; eof.file = file; eof.line = line; eof.type = TY_UNKNOWN;
+    push(&l, eof);
+    return l;
+}

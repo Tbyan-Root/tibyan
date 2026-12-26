@@ -1,0 +1,419 @@
+#define _POSIX_C_SOURCE 200809L
+#include "ast.h"
+#include "codegen.h"
+#include "editor.h"
+#include "loader.h"
+#include "typecheck.h"
+#include "tools.h"
+#include "version.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifndef _WIN32
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#else
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
+/* أرقام عربية في مخرجات الأدوات أيضًا */
+static void arabicize_digits(char *s) {
+    char out[256]; size_t w = 0;
+    for (size_t i = 0; s[i] && w + 3 < sizeof out; i++) {
+        if (s[i] >= '0' && s[i] <= '9') {
+            out[w++] = (char)0xD9; out[w++] = (char)(0xA0 + (s[i] - '0'));
+        } else if (s[i] == '.' && i > 0 && s[i-1] >= '0' && s[i-1] <= '9' &&
+                   s[i+1] >= '0' && s[i+1] <= '9') {
+            out[w++] = (char)0xD9; out[w++] = (char)0xAB;
+        } else out[w++] = s[i];
+    }
+    out[w] = 0;
+    strcpy(s, out);
+}
+static void usage(void) {
+    puts("تبيان - لغة برمجة عربية أصلية");
+    puts("الاستخدام:");
+    puts("  tibyan build <ملف.tbn> -o <الناتج> [--cc <مترجم>] [--target linux|windows] [--emit-c <ملف.c>]");
+    puts("  tibyan run <ملف.tbn> [--cc <مترجم>]");
+    puts("  tibyan edit <ملف.tbn>");
+    puts("  tibyan check <ملف.tbn>");
+    puts("  tibyan bench <ملف.tbn> [مرات]");
+    puts("  tibyan fmt <ملف.tbn> [--check|--stdout]   تنسيق قياسي");
+    puts("  tibyan doc <مجلد> -o <مرجع.md>           مرجع من تعليقات ###");
+    puts("  tibyan watch <ملف.tbn>                   إعادة بناء وتشغيل عند الحفظ");
+    puts("  tibyan repl                              جلسة تفاعلية");
+    puts("  tibyan --help | --version");
+}
+
+/* Run argv (NULL-terminated), return exit status or -1. */
+static int run_argv(char *const argv[]) {
+#ifdef _WIN32
+    /* Build a quoted command line and run via CreateProcess. */
+    char cmd[8192];
+    size_t w = 0;
+    for (int i = 0; argv[i]; i++) {
+        if (i && w + 1 < sizeof cmd) cmd[w++] = ' ';
+        bool quote = strchr(argv[i], ' ') || strchr(argv[i], '\t') ||
+                     argv[i][0] == 0;
+        if (quote && w + 1 < sizeof cmd) cmd[w++] = '"';
+        for (const char *p = argv[i]; *p; p++) {
+            if (*p == '"' && w + 1 < sizeof cmd) cmd[w++] = '\\';
+            if (w + 1 < sizeof cmd) cmd[w++] = *p;
+        }
+        if (quote && w + 1 < sizeof cmd) cmd[w++] = '"';
+    }
+    cmd[w] = 0;
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    memset(&pi, 0, sizeof pi);
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi))
+        return -1;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return (int)code;
+#else
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) return -1;
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) {
+        fprintf(stderr, "خطأ أثناء التشغيل: توقف البرنامج بإشارة %d\n",
+                WTERMSIG(status));
+        return 128 + WTERMSIG(status);
+    }
+    return -1;
+#endif
+}
+
+/* تشغيل مترجم C بصمت: C تفصيلة تنفيذ، وأخطاؤه الخام لا تصل المستخدم.
+   TIBYAN_DEBUG_CC=1 يُظهرها للتشخيص. */
+static int run_cc_quiet(char *const argv[]) {
+    if (getenv("TIBYAN_DEBUG_CC")) return run_argv(argv);
+#ifdef _WIN32
+    char cmd[8192];
+    size_t w = 0;
+    for (int i = 0; argv[i]; i++) {
+        if (i && w + 1 < sizeof cmd) cmd[w++] = ' ';
+        bool quote = strchr(argv[i], ' ') || argv[i][0] == 0;
+        if (quote && w + 1 < sizeof cmd) cmd[w++] = '"';
+        for (const char *p = argv[i]; *p; p++) {
+            if (*p == '"' && w + 1 < sizeof cmd) cmd[w++] = '\\';
+            if (w + 1 < sizeof cmd) cmd[w++] = *p;
+        }
+        if (quote && w + 1 < sizeof cmd) cmd[w++] = '"';
+    }
+    cmd[w] = 0;
+    SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
+    HANDLE nul = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_WRITE, &sa,
+                             OPEN_EXISTING, 0, NULL);
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    if (nul != INVALID_HANDLE_VALUE) {
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdOutput = nul;
+        si.hStdError = nul;
+        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    }
+    memset(&pi, 0, sizeof pi);
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
+        if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+        return -1;
+    }
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+    return (int)code;
+#else
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        FILE *nul = fopen("/dev/null", "w");
+        if (nul) {
+            dup2(fileno(nul), STDOUT_FILENO);
+            dup2(fileno(nul), STDERR_FILENO);
+        }
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) return -1;
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    return -1;
+#endif
+}
+
+static bool has_suffix(const char *s, const char *suf) {
+    size_t a = strlen(s), b = strlen(suf);
+    return a >= b && strcmp(s + a - b, suf) == 0;
+}
+
+static int compile_tbn(const char *input, const char *output,
+                       const char *cc, const char *target, const char *emit_c) {
+    tibyan_arena_begin();
+    Program *prog = load_program(input);
+    typecheck_program(prog);
+
+    char cpath[1024];
+    bool keep_c = emit_c != NULL;
+    int cpath_len = keep_c
+        ? snprintf(cpath, sizeof cpath, "%s", emit_c)
+        : snprintf(cpath, sizeof cpath, "%s.tibyan-tmp.c", output);
+    if (cpath_len < 0 || (size_t)cpath_len >= sizeof cpath) {
+        fprintf(stderr, "خطأ في ملف «%s»، في السطر ١: المسار أطول من الحد المسموح (%zu حرفًا)\nالإصلاح: قصّر مسار الملف أو اسم الناتج\n",
+                input, sizeof cpath - 1);
+        tibyan_arena_end();
+        return 1;
+    }
+    FILE *out = fopen(cpath, "wb");
+    if (!out) {
+        fprintf(stderr, "خطأ في ملف «%s»، في السطر ١: لا يمكن كتابة ملف C المؤقت %s\nالإصلاح: تأكد من صلاحيات الكتابة في المجلد\n",
+                input, cpath);
+        tibyan_arena_end();
+        return 1;
+    }
+    codegen_program(prog, out);
+    fclose(out);
+
+    const char *compiler = cc;
+    if (!compiler) compiler = getenv("TIBYAN_CC");
+    bool windows = target && strcmp(target, "windows") == 0;
+    char *argv[20];
+    int n = 0;
+    if (windows && !compiler) {
+        /* Prefer zig cc cross-compiler, fall back to mingw. */
+        argv[n++] = "zig"; argv[n++] = "cc";
+        argv[n++] = "-target"; argv[n++] = "x86_64-windows-gnu";
+    } else if (compiler) {
+        /* مترجم بوسائط، مثال TIBYAN_CC="cc -fsanitize=address,undefined" */
+        static char ccbuf[512];
+        snprintf(ccbuf, sizeof ccbuf, "%s", compiler);
+        for (char *tok = strtok(ccbuf, " \t"); tok && n < 8;
+             tok = strtok(NULL, " \t"))
+            argv[n++] = tok;
+        if (windows && strstr(compiler, "zig")) {
+            argv[n++] = "cc"; argv[n++] = "-target"; argv[n++] = "x86_64-windows-gnu";
+        }
+    } else {
+        argv[n++] = "cc";
+    }
+    argv[n++] = "-std=c11";
+    argv[n++] = "-Wall"; argv[n++] = "-Wextra"; argv[n++] = "-Werror";
+    argv[n++] = "-O2";
+    if (windows) argv[n++] = "-s"; /* بلا PDB: أنظف وأصغر */
+    argv[n++] = "-o"; argv[n++] = (char *)output;
+    argv[n++] = cpath;
+    argv[n++] = "-lm";
+#ifdef _WIN32
+    argv[n++] = "-lws2_32";
+#else
+    if (windows) argv[n++] = "-lws2_32";
+#endif
+    argv[n] = NULL;
+    int rc = run_cc_quiet(argv);
+    if (!keep_c) remove(cpath);
+    tibyan_arena_end(); /* تحرير كل ذاكرة الترجمة */
+    if (rc != 0) {
+        if (windows)
+            fprintf(stderr, "خطأ في ملف «%s»، في السطر ١: فشل مترجم C لبناء نسخة Windows\nالإصلاح: ثبّت zig أو mingw-w64 أو مرّر --cc بمترجم مناسب\n", input);
+        else
+            fprintf(stderr, "خطأ في ملف «%s»، في السطر ١: فشل مترجم C في بناء الملف التنفيذي\nالإصلاح: تأكد من تثبيت cc أو gcc أو clang\n", input);
+        return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+#ifdef _WIN32
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
+#endif
+    if (argc < 2 || strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0) {
+        usage();
+        return argc < 2 ? 1 : 0;
+    }
+    if (strcmp(argv[1], "--version") == 0) {
+        puts("تبيان " TIBYAN_VERSION);
+        return 0;
+    }
+    if (strcmp(argv[1], "fmt") == 0) return tool_fmt(argc - 2, argv + 2);
+    if (strcmp(argv[1], "doc") == 0) return tool_doc(argc - 2, argv + 2);
+    if (strcmp(argv[1], "watch") == 0)
+        return tool_watch(argc - 2, argv + 2, argv[0]);
+    if (strcmp(argv[1], "repl") == 0)
+        return tool_repl(argc - 2, argv + 2, argv[0]);
+    if (strcmp(argv[1], "edit") == 0) {
+        if (argc < 3) { usage(); return 1; }
+        return editor_run(argv[2], argv[0]);
+    }
+    if (strcmp(argv[1], "check") == 0) {
+        if (argc < 3) { usage(); return 1; }
+        tibyan_arena_begin();
+        Program *prog = load_program(argv[2]);
+        typecheck_program(prog);
+        printf("سليم: %s\n", argv[2]);
+        tibyan_arena_end();
+        return 0;
+    }
+    if (strcmp(argv[1], "bench") == 0) {
+        if (argc < 3) { usage(); return 1; }
+        int times = argc > 3 ? atoi(argv[3]) : 5;
+        if (times < 1) times = 1;
+        char tmpbin[1024];
+#ifdef _WIN32
+        snprintf(tmpbin, sizeof tmpbin, "tibyan-bench-tmp.exe");
+#else
+        snprintf(tmpbin, sizeof tmpbin, "/tmp/tibyan-bench-%ld", (long)getpid());
+#endif
+        if (compile_tbn(argv[2], tmpbin, NULL, NULL, NULL) != 0) return 1;
+        double best = 1e30;
+        for (int i = 0; i < times; i++) {
+            char *ra[] = {tmpbin, NULL};
+#ifdef _WIN32
+            DWORD t0 = GetTickCount();
+            int rc = run_argv(ra);
+            double dt = (GetTickCount() - t0) / 1000.0;
+#else
+            struct timespec t0, t1;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            int rc = run_argv(ra);
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            double dt = (t1.tv_sec - t0.tv_sec) +
+                        (t1.tv_nsec - t0.tv_nsec) / 1e9;
+#endif
+            if (rc != 0) { remove(tmpbin); return rc < 0 ? 1 : rc; }
+            if (dt < best) best = dt;
+        }
+        remove(tmpbin);
+        {
+            char msg[256];
+            snprintf(msg, sizeof msg, "تبيان: %.3f ثانية (أفضل من %d)", best, times);
+            arabicize_digits(msg);
+            puts(msg);
+        }
+        /* مقارنة اختيارية مع نسخة C مجاورة بنفس الاسم */
+        char cfile[1024];
+        int cfile_len = snprintf(cfile, sizeof cfile, "%s", argv[2]);
+        char *dot = cfile_len >= 0 && (size_t)cfile_len < sizeof cfile
+                        ? strrchr(cfile, '.') : NULL;
+        if (dot) snprintf(dot, sizeof cfile - (size_t)(dot - cfile), ".c");
+        FILE *cf = fopen(cfile, "rb");
+        if (cf) {
+            fclose(cf);
+            char cbin[1100];
+            snprintf(cbin, sizeof cbin, "%s-bench", tmpbin);
+            char *ca[] = {"cc", "-std=c11", "-O2", "-o", cbin, cfile, "-lm", NULL};
+            if (run_argv(ca) == 0) {
+                double cbest = 1e30;
+                for (int i = 0; i < times; i++) {
+                    char *ra[] = {cbin, NULL};
+#ifdef _WIN32
+                    DWORD t0 = GetTickCount();
+                    run_argv(ra);
+                    double dt = (GetTickCount() - t0) / 1000.0;
+#else
+                    struct timespec t0, t1;
+                    clock_gettime(CLOCK_MONOTONIC, &t0);
+                    run_argv(ra);
+                    clock_gettime(CLOCK_MONOTONIC, &t1);
+                    double dt = (t1.tv_sec - t0.tv_sec) +
+                                (t1.tv_nsec - t0.tv_nsec) / 1e9;
+#endif
+                    if (dt < cbest) cbest = dt;
+                }
+                remove(cbin);
+                double ratio = cbest > 0 ? best / cbest : 0;
+                {
+                    char msg[256];
+                    snprintf(msg, sizeof msg, "C: %.3f ثانية — النسبة %.2fx", cbest, ratio);
+                    arabicize_digits(msg);
+                    puts(msg);
+                }
+                if (ratio <= 5.0)
+                    puts("الحكم: ابقَ على تبيان (ضمن ٢-٥x)");
+                else if (ratio > 10.0)
+                    puts("الحكم: نواة/ربط C لهذا الجزء فقط (>١٠x)");
+                else
+                    puts("الحكم: راجع — بين ٥x و١٠x، حسّن تبيان أولًا");
+            }
+        } else {
+            puts("لا نسخة C مجاورة للمقارنة — الافتراضي: تبيان");
+        }
+        return 0;
+    }
+    if (strcmp(argv[1], "build") != 0 && strcmp(argv[1], "run") != 0) {
+        fprintf(stderr, "خطأ: أمر غير معروف: %s\nالإصلاح: استخدم build أو run أو edit أو check أو bench أو fmt أو doc أو watch أو repl\n", argv[1]);
+        usage();
+        return 1;
+    }
+    bool is_run = strcmp(argv[1], "run") == 0;
+    const char *input = NULL, *output = NULL, *cc = NULL, *target = NULL, *emit_c = NULL;
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) output = argv[++i];
+        else if (strcmp(argv[i], "--cc") == 0 && i + 1 < argc) cc = argv[++i];
+        else if (strcmp(argv[i], "--target") == 0 && i + 1 < argc) target = argv[++i];
+        else if (strcmp(argv[i], "--emit-c") == 0 && i + 1 < argc) emit_c = argv[++i];
+        else if (argv[i][0] != '-' && !input) input = argv[i];
+        else {
+            fprintf(stderr, "خطأ: خيار غير معروف: %s\nالإصلاح: راجع tibyan --help\n", argv[i]);
+            return 1;
+        }
+    }
+    if (!input) { usage(); return 1; }
+    if (!has_suffix(input, ".tbn"))
+        fprintf(stderr, "تنبيه: يُفضّل أن ينتهي ملف تبيان بـ .tbn\n");
+    if (is_run) {
+        char tmpbin[1024];
+#ifdef _WIN32
+        snprintf(tmpbin, sizeof tmpbin, "tibyan-run-tmp.exe");
+#else
+        snprintf(tmpbin, sizeof tmpbin, "/tmp/tibyan-run-%ld", (long)getpid());
+#endif
+        int rc = compile_tbn(input, tmpbin, cc, NULL, emit_c);
+        if (rc != 0) return rc;
+        char *run_argv_arr[] = {tmpbin, NULL};
+        rc = run_argv(run_argv_arr);
+        remove(tmpbin);
+        return rc < 0 ? 1 : rc;
+    }
+    if (!output) {
+        /* default: input basename without .tbn (+ .exe for windows) */
+        static char def[1024];
+        bool windows = target && strcmp(target, "windows") == 0;
+        int def_len = snprintf(def, sizeof def, "%s", input);
+        if (def_len < 0 || (size_t)def_len >= sizeof def) {
+            fprintf(stderr, "خطأ في ملف «%s»، في السطر ١: المسار أطول من الحد المسموح (%zu حرفًا)\nالإصلاح: قصّر مسار الملف أو مرّر -o باسم أقصر\n",
+                    input, sizeof def - 1);
+            return 1;
+        }
+        char *dot = strrchr(def, '.');
+        if (dot && strcmp(dot, ".tbn") == 0) *dot = 0;
+        if (windows) {
+            size_t base = strlen(def);
+            if (base + 5 > sizeof def) {
+                fprintf(stderr, "خطأ في ملف «%s»، في السطر ١: المسار أطول من الحد المسموح\nالإصلاح: مرّر -o باسم أقصر\n",
+                        input);
+                return 1;
+            }
+            memcpy(def + base, ".exe", 5);
+        }
+        output = def;
+    }
+    return compile_tbn(input, output, cc, target, emit_c);
+}

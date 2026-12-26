@@ -1,0 +1,1178 @@
+#define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
+#include "tools.h"
+#include "ast.h"
+#include "lexer.h"
+#include "parser.h"
+#include "stdlib.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#ifndef _WIN32
+#include <dirent.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#else
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <direct.h>
+#include <io.h>
+#endif
+
+/* ---------- مساعدات عامة ---------- */
+typedef struct { char *buf; size_t len, cap; } StrBuf;
+static void sb_putn(StrBuf *b, const char *s, size_t n) {
+    if (b->len + n + 1 > b->cap) {
+        b->cap = (b->len + n + 1) * 2 + 64;
+        b->buf = tibyan_xrealloc(b->buf, b->cap);
+    }
+    memcpy(b->buf + b->len, s, n);
+    b->len += n;
+    b->buf[b->len] = 0;
+}
+static void sb_puts(StrBuf *b, const char *s) { sb_putn(b, s, strlen(s)); }
+static void sb_putc(StrBuf *b, char c) { sb_putn(b, &c, 1); }
+static char *sb_finish(StrBuf *b) {
+    if (!b->buf) return tibyan_xstrdup("");
+    return b->buf;
+}
+
+static char *read_file_raw(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    StrBuf b = {0};
+    char chunk[4096];
+    size_t r;
+    while ((r = fread(chunk, 1, sizeof chunk, f)) > 0) sb_putn(&b, chunk, r);
+    fclose(f);
+    return sb_finish(&b);
+}
+static bool write_file_raw(const char *path, const char *data) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return false;
+    fwrite(data, 1, strlen(data), f);
+    fclose(f);
+    return true;
+}
+static void tool_error(const char *what, const char *fix) {
+    fprintf(stderr, "خطأ: %s\nالإصلاح: %s\n", what, fix);
+}
+/* اقتباس مسار لصدفة POSIX/Windows بعلامات مفردة */
+static char *shell_quote(const char *s) {
+    StrBuf b = {0};
+    sb_putc(&b, '\'');
+    for (const char *p = s; *p; p++) {
+        if (*p == '\'') sb_puts(&b, "'\\''");
+        else sb_putc(&b, *p);
+    }
+    sb_putc(&b, '\'');
+    return sb_finish(&b);
+}
+static bool starts_with(const char *s, const char *prefix) {
+    return strncmp(s, prefix, strlen(prefix)) == 0;
+}
+static char *trim_dup(const char *s) {
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+    size_t n = strlen(s);
+    while (n > 0 && (s[n-1] == ' ' || s[n-1] == '\t' || s[n-1] == '\r' ||
+                     s[n-1] == '\n')) n--;
+    return tibyan_xstrndup(s, n);
+}
+
+/* ================= المنسّق tibyan fmt =================
+   حتمي ومتطابق عند التكرار (idempotent)، يحفظ التعليقات، ولا يغيّر
+   المعنى: تنسيق برامج الاختبار يعطي الناتج نفسه بايتًا ببايت.
+   القواعد: جملة في كل سطر، مسافة بادئة مسافتان، مسافة حول العوامل
+   الثنائية، لا مسافات زائدة في آخر السطر، أقواس إغلاق متحاذية،
+   الأسماء العربية كما هي، والأرقام تُكتب عربية مشرققية بفاصلة ٫. */
+typedef enum { FT_IDENT, FT_NUM, FT_STR, FT_COMMENT, FT_OP } FTokKind;
+typedef struct {
+    FTokKind kind;
+    char *text;
+    int line;
+    bool blank_before;
+} FTok;
+typedef struct { FTok *toks; size_t n, cap; } FTokList;
+static void ftok_push(FTokList *l, FTokKind k, const char *text, size_t n,
+                      int line, bool blank) {
+    if (l->n == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 64;
+        l->toks = tibyan_xrealloc(l->toks, l->cap * sizeof(FTok));
+    }
+    l->toks[l->n].kind = k;
+    l->toks[l->n].text = tibyan_xstrndup(text, n);
+    l->toks[l->n].line = line;
+    l->toks[l->n].blank_before = blank;
+    l->n++;
+}
+static bool is_ar_digit_at(const unsigned char *s, size_t i) {
+    return s[i] == 0xD9 && s[i+1] >= 0xA0 && s[i+1] <= 0xA9;
+}
+static bool is_digit_at(const unsigned char *s, size_t i) {
+    return (s[i] >= '0' && s[i] <= '9') || is_ar_digit_at(s, i);
+}
+/* تطبيع رقم: أرقام عربية، ٫ عشرية، بلا فواصل آلاف */
+static char *normalize_number(const char *text, size_t n) {
+    StrBuf b = {0};
+    const unsigned char *s = (const unsigned char *)text;
+    for (size_t i = 0; i < n;) {
+        if (s[i] >= '0' && s[i] <= '9') {
+            char d[2] = {(char)0xD9, (char)(0xA0 + (s[i] - '0'))};
+            sb_putn(&b, d, 2); i++;
+        } else if (s[i] == '.' && i > 0 && i + 1 < n &&
+                   is_digit_at(s, i >= 2 && is_ar_digit_at(s, i - 2) ? i - 2 : i - 1) &&
+                   is_digit_at(s, i + 1)) {
+            char d[2] = {(char)0xD9, (char)0xAB};
+            sb_putn(&b, d, 2); i++;
+        } else if (s[i] == '_' || (s[i] == 0xD9 && s[i+1] == 0xAC)) {
+            i += s[i] == '_' ? 1 : 2;
+        } else {
+            sb_putc(&b, (char)s[i]); i++;
+        }
+    }
+    return sb_finish(&b);
+}
+static bool fmt_scan(const char *src, FTokList *out) {
+    const unsigned char *s = (const unsigned char *)src;
+    size_t i = 0;
+    int line = 1, newlines = 0;
+    if (s[0] == 0xEF && s[1] == 0xBB && s[2] == 0xBF) i = 3;
+    while (s[i]) {
+        unsigned char c = s[i];
+        if (c == '\n') { line++; newlines++; i++; continue; }
+        if (c == ' ' || c == '\t' || c == '\r') { i++; continue; }
+        bool blank = newlines >= 2;
+        newlines = 0;
+        int tok_line = line;
+        if ((c == '/' && s[i+1] == '/') || c == '#') {
+            size_t start = i;
+            while (s[i] && s[i] != '\n') i++;
+            size_t end = i;
+            while (end > start && (s[end-1] == ' ' || s[end-1] == '\t' ||
+                                   s[end-1] == '\r')) end--;
+            ftok_push(out, FT_COMMENT, (const char *)s + start, end - start,
+                      tok_line, blank);
+            continue;
+        }
+        if (c == '/' && s[i+1] == '*') {
+            size_t start = i;
+            i += 2;
+            while (s[i] && !(s[i] == '*' && s[i+1] == '/')) {
+                if (s[i] == '\n') line++;
+                i++;
+            }
+            if (s[i]) i += 2;
+            ftok_push(out, FT_COMMENT, (const char *)s + start, i - start,
+                      tok_line, blank);
+            continue;
+        }
+        if (c == '"' || (c == '$' && s[i+1] == '"')) {
+            size_t start = i;
+            if (c == '$') i++;
+            i++; /* opening quote */
+            while (s[i] && s[i] != '"' && s[i] != '\n') {
+                if (s[i] == '\\' && s[i+1]) i++;
+                i++;
+            }
+            if (s[i] == '"') i++;
+            ftok_push(out, FT_STR, (const char *)s + start, i - start,
+                      tok_line, blank);
+            continue;
+        }
+        if (is_digit_at(s, i)) {
+            size_t start = i;
+            /* بادئة ست عشرية/ثنائية */
+            size_t first_len = is_ar_digit_at(s, i) ? 2 : 1;
+            bool zero = (c == '0') || (is_ar_digit_at(s, i) && s[i+1] == 0xA0);
+            if (zero && (s[i+first_len] == 'x' || s[i+first_len] == 'X' ||
+                         s[i+first_len] == 'b' || s[i+first_len] == 'B')) {
+                i += first_len + 1;
+                while (is_digit_at(s, i) || (s[i] >= 'a' && s[i] <= 'f') ||
+                       (s[i] >= 'A' && s[i] <= 'F') || s[i] == '_' ||
+                       (s[i] == 0xD9 && s[i+1] == 0xAC))
+                    i += s[i] == 0xD9 ? 2 : 1; /* رقم عربي أو ٬: بايتان */
+            } else {
+                while (is_digit_at(s, i) || s[i] == '_' ||
+                       (s[i] == 0xD9 && s[i+1] == 0xAC))
+                    i += s[i] == 0xD9 ? 2 : 1; /* رقم عربي أو ٬: بايتان */
+                if ((s[i] == '.' && is_digit_at(s, i + 1)) ||
+                    (s[i] == 0xD9 && s[i+1] == 0xAB)) {
+                    i += s[i] == '.' ? 1 : 2;
+                    while (is_digit_at(s, i) || s[i] == '_' ||
+                           (s[i] == 0xD9 && s[i+1] == 0xAC))
+                        i += s[i] == 0xD9 ? 2 : 1; /* رقم عربي أو ٬: بايتان */
+                }
+                if (s[i] == 'e' || s[i] == 'E') {
+                    size_t j = i + 1;
+                    if (s[j] == '+' || s[j] == '-') j++;
+                    if (is_digit_at(s, j)) {
+                        i = j;
+                        while (is_digit_at(s, i))
+                            i += s[i] == 0xD9 ? 2 : 1; /* رقم عربي أو ٬: بايتان */
+                    }
+                }
+                if (s[i] == 0xD9 && s[i+1] == 0xAA) i += 2; /* ٪ */
+            }
+            char *norm = normalize_number((const char *)s + start, i - start);
+            ftok_push(out, FT_NUM, norm, strlen(norm), tok_line, blank);
+            tibyan_xfree(norm);
+            continue;
+        }
+        if (c >= 0x80 || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            c == '_') {
+            /* فاصلة/فاصلة منقوطة/استفهام عربية ليست من الاسم */
+            if (c == 0xD8 && s[i+1] == 0x8C) {
+                ftok_push(out, FT_OP, "،", strlen("،"), tok_line, blank);
+                i += 2; continue;
+            }
+            if (c == 0xD8 && s[i+1] == 0x9B) {
+                ftok_push(out, FT_OP, ";", 1, tok_line, blank);
+                i += 2; continue;
+            }
+            size_t start = i;
+            while (s[i] >= 0x80 || (s[i] >= 'a' && s[i] <= 'z') ||
+                   (s[i] >= 'A' && s[i] <= 'Z') ||
+                   (s[i] >= '0' && s[i] <= '9') || s[i] == '_') {
+                if (s[i] == 0xD8 && (s[i+1] == 0x8C || s[i+1] == 0x9B ||
+                                     s[i+1] == 0x9F)) break;
+                i++;
+            }
+            ftok_push(out, FT_IDENT, (const char *)s + start, i - start,
+                      tok_line, blank);
+            continue;
+        }
+        static const char *ops[] = {
+            "->", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=",
+            "/=", "%=", "++", "--", "<<", ">>", "..", NULL
+        };
+        bool matched = false;
+        for (int k = 0; ops[k]; k++) {
+            size_t len = strlen(ops[k]);
+            if (strncmp((const char *)s + i, ops[k], len) == 0) {
+                ftok_push(out, FT_OP, ops[k], len, tok_line, blank);
+                i += len; matched = true; break;
+            }
+        }
+        if (matched) continue;
+        if (strchr("(){}[],:;=+-*/^<>!%&|~?.", c)) {
+            const char *txt = c == ',' ? "،" : NULL;
+            if (txt) ftok_push(out, FT_OP, txt, strlen(txt), tok_line, blank);
+            else ftok_push(out, FT_OP, (const char *)s + i, 1, tok_line, blank);
+            i++;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+static bool tok_is(const FTok *t, const char *text) {
+    return t && strcmp(t->text, text) == 0;
+}
+static bool is_stmt_starter(const FTok *t) {
+    if (t->kind != FT_IDENT) return false;
+    static const char *kw[] = {
+        "متغير", "ثابت", "دالة", "خارجي", "بنية", "تعداد", "استورد",
+        "اطبع", "اكتب", "لو", "طالما", "افعل", "لكل", "اختر", "حاول",
+        "أرجع", "ارجع", "كسر", "استمر", NULL
+    };
+    for (int i = 0; kw[i]; i++) if (strcmp(t->text, kw[i]) == 0) return true;
+    return false;
+}
+static bool is_keyword(const FTok *t) {
+    if (t->kind != FT_IDENT) return false;
+    static const char *kw[] = {
+        "متغير", "ثابت", "دالة", "خارجي", "بنية", "تعداد", "استورد",
+        "اطبع", "اكتب", "لو", "وإلا", "والا", "طالما", "افعل", "لكل", "في",
+        "اختر", "حالة", "افتراضي", "حاول", "التقط", "أرجع", "ارجع", "كسر",
+        "استمر", "خطوة", "صحيح", "عشري", "منطقي", "فراغ", "نص", "قائمة",
+        "قاموس", "أي", "صح", "خطأ", "خطا", "عدم", "و", "أو", "او", "ليس",
+        NULL
+    };
+    for (int i = 0; kw[i]; i++) if (strcmp(t->text, kw[i]) == 0) return true;
+    return false;
+}
+static bool can_end_stmt(const FTok *t) {
+    if (!t) return false;
+    if (t->kind == FT_NUM || t->kind == FT_STR) return true;
+    if (t->kind == FT_IDENT) return !is_keyword(t) || tok_is(t, "صح") ||
+        tok_is(t, "خطأ") || tok_is(t, "خطا") || tok_is(t, "عدم") ||
+        tok_is(t, "كسر") || tok_is(t, "استمر");
+    return tok_is(t, ")") || tok_is(t, "]") || tok_is(t, "}") ||
+           tok_is(t, "++") || tok_is(t, "--");
+}
+typedef enum { BR_BLOCK, BR_MAP, BR_DECL, BR_SWITCH } BraceKind;
+typedef struct { BraceKind kind; int indent; } BraceInfo;
+
+static char *fmt_print(FTokList *l) {
+    StrBuf out = {0};
+    int indent = 0, paren = 0, bracket = 0, ternary = 0;
+    BraceInfo braces[128];
+    int brace_sp = 0;
+    bool line_start = true;
+    bool pending_switch = false, pending_decl = false;
+    const FTok *prev = NULL, *prevprev = NULL;
+    for (size_t ti = 0; ti < l->n; ti++) {
+        FTok *t = &l->toks[ti];
+        if (tok_is(t, ";")) continue; /* جملة في سطر، لا حاجة لفاصلة منقوطة */
+        BraceKind cur_brace = brace_sp ? braces[brace_sp-1].kind : BR_BLOCK;
+        bool in_block = brace_sp == 0 || cur_brace == BR_BLOCK ||
+                        cur_brace == BR_SWITCH;
+        /* تعليق */
+        if (t->kind == FT_COMMENT) {
+            if (!line_start && prev && t->line == prev->line) {
+                sb_puts(&out, "  ");
+                sb_puts(&out, t->text);
+                sb_putc(&out, '\n');
+                line_start = true;
+            } else {
+                if (!line_start) sb_putc(&out, '\n');
+                if (t->blank_before && out.len > 0 &&
+                    !(out.len >= 2 && out.buf[out.len-2] == '\n'))
+                    sb_putc(&out, '\n');
+                for (int k = 0; k < indent; k++) sb_puts(&out, "  ");
+                sb_puts(&out, t->text);
+                sb_putc(&out, '\n');
+                line_start = true;
+            }
+            prevprev = prev; prev = t;
+            continue;
+        }
+        bool newline = false;
+        if (!line_start && prev) {
+            if (tok_is(t, "}") && cur_brace != BR_MAP && cur_brace != BR_DECL)
+                newline = true;
+            else if ((tok_is(t, "حالة") || tok_is(t, "افتراضي")) &&
+                     cur_brace == BR_SWITCH)
+                newline = true;
+            else if (paren == 0 && bracket == 0 && in_block &&
+                     can_end_stmt(prev) &&
+                     (is_stmt_starter(t) || (t->kind == FT_IDENT && !is_keyword(t))) &&
+                     !tok_is(t, "وإلا") && !tok_is(t, "والا") &&
+                     !tok_is(t, "التقط") &&
+                     !(tok_is(t, "طالما") && tok_is(prev, "}")))
+                newline = true;
+        }
+        if (newline) {
+            sb_putc(&out, '\n');
+            line_start = true;
+            ternary = 0;
+        }
+        if (line_start) {
+            if (t->blank_before && out.len > 0 &&
+                !(out.len >= 2 && out.buf[out.len-2] == '\n') &&
+                !tok_is(prev, "{"))
+                sb_putc(&out, '\n');
+            int use_indent = indent;
+            if (tok_is(t, "}") && brace_sp > 0)
+                use_indent = braces[brace_sp-1].indent;
+            else if ((tok_is(t, "حالة") || tok_is(t, "افتراضي")) &&
+                     cur_brace == BR_SWITCH)
+                use_indent = braces[brace_sp-1].indent + 1;
+            for (int k = 0; k < use_indent; k++) sb_puts(&out, "  ");
+            line_start = false;
+        } else if (prev) {
+            /* مسافة بين رمزَين على السطر نفسه */
+            bool space = true;
+            bool prev_unary = (tok_is(prev, "-") || tok_is(prev, "+") ||
+                               tok_is(prev, "!") || tok_is(prev, "~")) &&
+                              !can_end_stmt(prevprev);
+            if (tok_is(t, "،") || tok_is(t, ")") || tok_is(t, "]") ||
+                tok_is(t, ".") || tok_is(t, "..") ||
+                tok_is(t, "++") || tok_is(t, "--"))
+                space = false;
+            else if (tok_is(t, ":") && ternary == 0)
+                space = false;
+            else if (tok_is(prev, "(") || tok_is(prev, "[") ||
+                     tok_is(prev, ".") || tok_is(prev, ".."))
+                space = false;
+            else if (prev_unary)
+                space = false;
+            else if (tok_is(t, "("))
+                space = tok_is(prev, "لو") || tok_is(prev, "طالما") ||
+                        tok_is(prev, "اختر") || tok_is(prev, "التقط");
+            else if (tok_is(t, "["))
+                space = !can_end_stmt(prev);
+            else if (tok_is(t, "{"))
+                space = !tok_is(prev, "(") && !tok_is(prev, "[");
+            else if (tok_is(prev, "{"))
+                space = cur_brace == BR_DECL;
+            else if (tok_is(t, "}") && (cur_brace == BR_MAP))
+                space = false;
+            if (space) sb_putc(&out, ' ');
+        }
+        sb_puts(&out, t->text);
+        /* تحديث الحالة */
+        if (tok_is(t, "اختر")) pending_switch = true;
+        if (tok_is(t, "بنية") || tok_is(t, "تعداد")) pending_decl = true;
+        if (tok_is(t, "(")) paren++;
+        else if (tok_is(t, ")")) { if (paren > 0) paren--; }
+        else if (tok_is(t, "[")) bracket++;
+        else if (tok_is(t, "]")) { if (bracket > 0) bracket--; }
+        else if (tok_is(t, "?")) ternary++;
+        else if (tok_is(t, ":") && ternary > 0) ternary--;
+        else if (tok_is(t, "،")) ternary = 0;
+        if (tok_is(t, "{")) {
+            BraceKind kind;
+            bool map_ctx = !prev || tok_is(prev, "=") || tok_is(prev, "(") ||
+                tok_is(prev, "،") || tok_is(prev, "[") || tok_is(prev, ":") ||
+                tok_is(prev, "?") || tok_is(prev, "أرجع") ||
+                tok_is(prev, "ارجع") || tok_is(prev, "+") || tok_is(prev, "-") ||
+                tok_is(prev, "*") || tok_is(prev, "/") || tok_is(prev, "%") ||
+                tok_is(prev, "==") || tok_is(prev, "!=") ||
+                tok_is(prev, "&&") || tok_is(prev, "||");
+            if (pending_switch && paren == 0) kind = BR_SWITCH;
+            else if (pending_decl && paren == 0) kind = BR_DECL;
+            else if (map_ctx) kind = BR_MAP;
+            else kind = BR_BLOCK;
+            pending_switch = pending_decl = false;
+            if (brace_sp < 128) {
+                braces[brace_sp].kind = kind;
+                braces[brace_sp].indent = indent;
+                brace_sp++;
+            }
+            if (kind == BR_BLOCK || kind == BR_SWITCH) {
+                indent++;
+                sb_putc(&out, '\n');
+                line_start = true;
+                ternary = 0;
+            }
+        } else if (tok_is(t, "}")) {
+            BraceKind kind = brace_sp ? braces[--brace_sp].kind : BR_BLOCK;
+            if (kind == BR_BLOCK || kind == BR_SWITCH) {
+                indent = brace_sp ? braces[brace_sp].indent : 0;
+                /* وإلا/التقط/طالما (افعل) تلحق على السطر نفسه */
+                const FTok *next = NULL;
+                for (size_t k = ti + 1; k < l->n; k++) {
+                    if (tok_is(&l->toks[k], ";")) continue;
+                    next = &l->toks[k];
+                    break;
+                }
+                if (!next || !(tok_is(next, "وإلا") || tok_is(next, "والا") ||
+                               tok_is(next, "التقط") || tok_is(next, "طالما"))) {
+                    sb_putc(&out, '\n');
+                    line_start = true;
+                }
+            }
+        } else if (tok_is(t, ":") && cur_brace == BR_SWITCH &&
+                   ternary == 0 && prev &&
+                   (tok_is(prevprev, "حالة") || tok_is(prev, "افتراضي") ||
+                    can_end_stmt(prev))) {
+            /* جسم الحالة في سطور أعمق */
+            const FTok *next = ti + 1 < l->n ? &l->toks[ti+1] : NULL;
+            if (next && !tok_is(next, "حالة") && !tok_is(next, "افتراضي") &&
+                !tok_is(next, "}")) {
+                indent = braces[brace_sp-1].indent + 2;
+                sb_putc(&out, '\n');
+                line_start = true;
+            }
+        }
+        if ((tok_is(t, "حالة") || tok_is(t, "افتراضي")) &&
+            cur_brace == BR_SWITCH)
+            indent = braces[brace_sp-1].indent + 1;
+        prevprev = prev;
+        prev = t;
+    }
+    /* سطر جديد واحد في النهاية، بلا أسطر فارغة زائدة */
+    while (out.len > 0 && out.buf[out.len-1] == '\n') out.buf[--out.len] = 0;
+    if (out.len > 0) sb_putc(&out, '\n');
+    return sb_finish(&out);
+}
+static void ftok_free(FTokList *l) {
+    for (size_t i = 0; i < l->n; i++) tibyan_xfree(l->toks[i].text);
+    tibyan_xfree(l->toks);
+}
+int tool_fmt(int argc, char **argv) {
+    const char *path = NULL;
+    bool check = false, to_stdout = false;
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--check") == 0) check = true;
+        else if (strcmp(argv[i], "--stdout") == 0) to_stdout = true;
+        else if (argv[i][0] != '-' && !path) path = argv[i];
+        else {
+            tool_error("خيار غير معروف في fmt", "استخدم: tibyan fmt <ملف.tbn> [--check|--stdout]");
+            return 1;
+        }
+    }
+    if (!path) {
+        tool_error("fmt يحتاج ملفًا", "استخدم: tibyan fmt <ملف.tbn> [--check|--stdout]");
+        return 1;
+    }
+    char *src = read_file_raw(path);
+    if (!src) {
+        char msg[512];
+        snprintf(msg, sizeof msg, "لا يمكن فتح الملف: %s", path);
+        tool_error(msg, "تأكد من وجود الملف ومن صحة المسار");
+        return 1;
+    }
+    /* لا ننسّق ملفًا لا يصحّ نحويًا، ولا نمسّه عند الخطأ */
+    tibyan_arena_begin();
+    TokenList toks = lex_source(tibyan_xstrdup(path), tibyan_xstrdup(src));
+    (void)parse_tokens(toks);
+    tibyan_arena_end();
+    FTokList l = {0};
+    if (!fmt_scan(src, &l)) {
+        tool_error("رمز غير معروف في الملف", "راجع الملف، التنسيق لا يغيّر ملفًا فيه رمز غريب");
+        ftok_free(&l);
+        tibyan_xfree(src);
+        return 1;
+    }
+    char *formatted = fmt_print(&l);
+    ftok_free(&l);
+    /* المنسّق لا يكتب أبدًا ما لا يصحّ نحويًا */
+    tibyan_arena_begin();
+    TokenList check_toks = lex_source(tibyan_xstrdup(path),
+                                      tibyan_xstrdup(formatted));
+    (void)parse_tokens(check_toks);
+    tibyan_arena_end();
+    int rc = 0;
+    if (to_stdout) {
+        fputs(formatted, stdout);
+    } else if (check) {
+        if (strcmp(src, formatted) != 0) {
+            fprintf(stderr, "غير منسّق: %s\nالإصلاح: شغّل tibyan fmt %s\n",
+                    path, path);
+            rc = 1;
+        }
+    } else if (strcmp(src, formatted) != 0) {
+        if (!write_file_raw(path, formatted)) {
+            tool_error("تعذّر كتابة الملف المنسّق", "تأكد من صلاحيات الكتابة");
+            rc = 1;
+        }
+    }
+    tibyan_xfree(formatted);
+    tibyan_xfree(src);
+    return rc;
+}
+
+/* ================= التوثيق tibyan doc =================
+   تعليق ### فوق التصريح يصير وصفًا، وسطر «### مثال: ...» مثالًا.
+   الناتج مرجع ماركداون عربي واحد مجمّع بالوحدات، فيه كل دالة عامة
+   بتوقيعها ووصفها ومثالها. */
+typedef struct { char **items; size_t n, cap; } StrList;
+static void sl_push(StrList *l, char *s) {
+    if (l->n == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 16;
+        l->items = tibyan_xrealloc(l->items, l->cap * sizeof(char *));
+    }
+    l->items[l->n++] = s;
+}
+static int cmp_str(const void *a, const void *b) {
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+static bool has_tbn_suffix(const char *s) {
+    size_t n = strlen(s);
+    return n > 4 && strcmp(s + n - 4, ".tbn") == 0;
+}
+static void collect_tbn_files(const char *dir, StrList *out) {
+#ifndef _WIN32
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        char path[2048];
+        snprintf(path, sizeof path, "%s/%s", dir, ent->d_name);
+        struct stat st;
+        if (stat(path, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) collect_tbn_files(path, out);
+        else if (has_tbn_suffix(path)) sl_push(out, tibyan_xstrdup(path));
+    }
+    closedir(d);
+#else
+    char pattern[2048];
+    snprintf(pattern, sizeof pattern, "%s\\*", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.cFileName[0] == '.') continue;
+        char path[2048];
+        snprintf(path, sizeof path, "%s/%s", dir, fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            collect_tbn_files(path, out);
+        else if (has_tbn_suffix(path)) sl_push(out, tibyan_xstrdup(path));
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#endif
+}
+/* اسم التصريح: أول كلمة بعد الكلمة المفتاحية */
+static char *decl_name(const char *sig, const char *kw) {
+    const char *p = strstr(sig, kw);
+    if (!p) return tibyan_xstrdup("؟");
+    p += strlen(kw);
+    while (*p == ' ' || *p == '\t') p++;
+    const char *start = p;
+    while (*p && *p != '(' && *p != ' ' && *p != '\t' && *p != ':' &&
+           *p != '=' && *p != '{') p++;
+    return tibyan_xstrndup(start, (size_t)(p - start));
+}
+static void doc_one_file(StrBuf *out, const char *path, const char *module) {
+    char *src = read_file_raw(path);
+    if (!src) return;
+    sb_puts(out, "\n## وحدة: ");
+    sb_puts(out, module);
+    sb_puts(out, "\n");
+    StrList doc = {0};
+    char *save = NULL;
+    bool any = false;
+    for (char *line = strtok_r(src, "\n", &save); line;
+         line = strtok_r(NULL, "\n", &save)) {
+        char *t = trim_dup(line);
+        if (starts_with(t, "###")) {
+            char *text = trim_dup(t + 3);
+            sl_push(&doc, text);
+            tibyan_xfree(t);
+            continue;
+        }
+        const char *kw = NULL;
+        bool is_decl = false;
+        if (starts_with(t, "خارجي دالة ") || starts_with(t, "دالة ")) {
+            kw = "دالة"; is_decl = true;
+        } else if (starts_with(t, "بنية ")) { kw = "بنية"; is_decl = true; }
+        else if (starts_with(t, "تعداد ")) { kw = "تعداد"; is_decl = true; }
+        else if (starts_with(t, "ثابت ")) { kw = "ثابت"; is_decl = true; }
+        if (!is_decl) {
+            if (t[0] != 0) { /* سطر كود آخر يقطع تعليق التوثيق */
+                for (size_t i = 0; i < doc.n; i++) tibyan_xfree(doc.items[i]);
+                doc.n = 0;
+            }
+            tibyan_xfree(t);
+            continue;
+        }
+        /* التوقيع حتى { أو نهاية السطر */
+        char *sig = tibyan_xstrdup(t);
+        char *brace = strchr(sig, '{');
+        if (brace) {
+            *brace = 0;
+            char *trimmed = trim_dup(sig);
+            tibyan_xfree(sig);
+            sig = trimmed;
+        }
+        char *name = decl_name(sig, kw);
+        any = true;
+        sb_puts(out, "\n### ");
+        sb_puts(out, name);
+        sb_puts(out, "\n\n```tibyan\n");
+        sb_puts(out, sig);
+        sb_puts(out, "\n```\n\n");
+        const char *example = NULL;
+        bool wrote_desc = false;
+        for (size_t i = 0; i < doc.n; i++) {
+            if (starts_with(doc.items[i], "مثال:")) {
+                example = doc.items[i] + strlen("مثال:");
+                while (*example == ' ') example++;
+            } else if (doc.items[i][0]) {
+                sb_puts(out, doc.items[i]);
+                sb_puts(out, "\n");
+                wrote_desc = true;
+            }
+        }
+        if (!wrote_desc) sb_puts(out, "بلا وصف بعد. أضف تعليق ### فوق التصريح.\n");
+        sb_puts(out, "\n**مثال:**\n\n```tibyan\n");
+        sb_puts(out, example && example[0] ? example : "—");
+        sb_puts(out, "\n```\n");
+        tibyan_xfree(name);
+        tibyan_xfree(sig);
+        for (size_t i = 0; i < doc.n; i++) tibyan_xfree(doc.items[i]);
+        doc.n = 0;
+        tibyan_xfree(t);
+    }
+    if (!any) sb_puts(out, "\nلا تصريحات عامة في هذه الوحدة بعد.\n");
+    for (size_t i = 0; i < doc.n; i++) tibyan_xfree(doc.items[i]);
+    tibyan_xfree(doc.items);
+    tibyan_xfree(src);
+}
+int tool_doc(int argc, char **argv) {
+    const char *dir = NULL, *output = NULL;
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) output = argv[++i];
+        else if (argv[i][0] != '-' && !dir) dir = argv[i];
+        else {
+            tool_error("خيار غير معروف في doc",
+                       "استخدم: tibyan doc <مجلد> -o <مرجع.md>");
+            return 1;
+        }
+    }
+    if (!dir) {
+        tool_error("doc يحتاج مجلدًا", "استخدم: tibyan doc <مجلد> -o <مرجع.md>");
+        return 1;
+    }
+    StrList files = {0};
+    struct stat st;
+    if (stat(dir, &st) != 0) {
+        char msg[512];
+        snprintf(msg, sizeof msg, "لا يوجد هذا المسار: %s", dir);
+        tool_error(msg, "مرّر مجلدًا فيه ملفات .tbn أو ملف .tbn واحدًا");
+        return 1;
+    }
+    if (S_ISDIR(st.st_mode)) collect_tbn_files(dir, &files);
+    else sl_push(&files, tibyan_xstrdup(dir));
+    if (files.n == 0) {
+        tool_error("لا ملفات .tbn في هذا المجلد",
+                   "ضع ملفات تبيان في المجلد ثم أعد المحاولة");
+        tibyan_xfree(files.items);
+        return 1;
+    }
+    qsort(files.items, files.n, sizeof(char *), cmp_str);
+    StrBuf out = {0};
+    sb_puts(&out, "# مرجع تبيان\n\n"
+                  "مرجع مولّد آليًا بـ `tibyan doc` من تعليقات `###` "
+                  "فوق التصريحات.\n");
+    size_t dir_len = strlen(dir);
+    for (size_t i = 0; i < files.n; i++) {
+        const char *rel = files.items[i];
+        if (starts_with(rel, dir) && rel[dir_len] == '/') rel += dir_len + 1;
+        char *module = tibyan_xstrdup(rel);
+        size_t ml = strlen(module);
+        if (ml > 4 && strcmp(module + ml - 4, ".tbn") == 0) module[ml-4] = 0;
+        doc_one_file(&out, files.items[i], module);
+        tibyan_xfree(module);
+        tibyan_xfree(files.items[i]);
+    }
+    tibyan_xfree(files.items);
+    char *text = sb_finish(&out);
+    int rc = 0;
+    if (output) {
+        if (!write_file_raw(output, text)) {
+            tool_error("تعذّر كتابة ملف المرجع", "تأكد من صلاحيات الكتابة في المجلد");
+            rc = 1;
+        }
+    } else fputs(text, stdout);
+    tibyan_xfree(text);
+    return rc;
+}
+
+/* ================= المراقبة tibyan watch =================
+   إعادة بناء وتشغيل عند كل حفظ، مع مسح الشاشة وأخطاء عربية،
+   ومراقبة الملفات المستوردة لا ملف الدخول وحده. */
+typedef struct { char *path; long long mtime; long long size; } WatchFile;
+typedef struct { WatchFile *items; size_t n, cap; } WatchList;
+static void watch_add(WatchList *l, const char *path) {
+    for (size_t i = 0; i < l->n; i++)
+        if (strcmp(l->items[i].path, path) == 0) return;
+    if (l->n == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 16;
+        l->items = tibyan_xrealloc(l->items, l->cap * sizeof(WatchFile));
+    }
+    struct stat st;
+    l->items[l->n].path = tibyan_xstrdup(path);
+    l->items[l->n].mtime = stat(path, &st) == 0 ? (long long)st.st_mtime : -1;
+    l->items[l->n].size = stat(path, &st) == 0 ? (long long)st.st_size : -1;
+    l->n++;
+}
+static void watch_free(WatchList *l) {
+    for (size_t i = 0; i < l->n; i++) tibyan_xfree(l->items[i].path);
+    tibyan_xfree(l->items);
+    l->items = NULL; l->n = l->cap = 0;
+}
+static void watch_collect(const char *path, WatchList *l, int depth) {
+    if (depth > 32) return;
+    size_t before = l->n;
+    watch_add(l, path);
+    if (l->n == before) return; /* زُرناه من قبل */
+    char *src = read_file_raw(path);
+    if (!src) return;
+    const char *p = src;
+    while ((p = strstr(p, "استورد")) != NULL) {
+        p += strlen("استورد");
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p != '"') continue;
+        p++;
+        const char *start = p;
+        while (*p && *p != '"' && *p != '\n') p++;
+        char *module = tibyan_xstrndup(start, (size_t)(p - start));
+        if (!tibyan_is_stdlib(module)) {
+            const char *slash = strrchr(path, '/');
+            size_t dirlen = slash ? (size_t)(slash - path + 1) : 0;
+            bool has_ext = strstr(module, ".tbn") != NULL;
+            char *mp = tibyan_xmalloc(dirlen + strlen(module) + 5);
+            memcpy(mp, path, dirlen);
+            memcpy(mp + dirlen, module, strlen(module) + 1);
+            if (!has_ext) memcpy(mp + dirlen + strlen(module), ".tbn", 5);
+            watch_collect(mp, l, depth + 1);
+            tibyan_xfree(mp);
+        }
+        tibyan_xfree(module);
+    }
+    tibyan_xfree(src);
+}
+static bool watch_changed(WatchList *old_list, const char *entry) {
+    WatchList now = {0};
+    watch_collect(entry, &now, 0);
+    bool changed = now.n != old_list->n;
+    if (!changed) {
+        for (size_t i = 0; i < now.n && !changed; i++) {
+            bool found = false;
+            for (size_t j = 0; j < old_list->n; j++) {
+                if (strcmp(now.items[i].path, old_list->items[j].path) == 0) {
+                    found = true;
+                    if (now.items[i].mtime != old_list->items[j].mtime ||
+                        now.items[i].size != old_list->items[j].size)
+                        changed = true;
+                    break;
+                }
+            }
+            if (!found) changed = true;
+        }
+    }
+    if (changed) {
+        watch_free(old_list);
+        *old_list = now;
+    } else watch_free(&now);
+    return changed;
+}
+static void sleep_ms(int ms) {
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+    nanosleep(&ts, NULL);
+#endif
+}
+static int watch_run_once(const char *self, const char *path) {
+    fputs("\x1b[H\x1b[2J", stdout);
+    printf("— مراقبة %s: إعادة بناء وتشغيل عند كل حفظ، Ctrl+C للإيقاف —\n",
+           path);
+    fflush(stdout);
+    char *qs = shell_quote(self);
+    char *qp = shell_quote(path);
+    StrBuf cmd = {0};
+    sb_puts(&cmd, qs);
+    sb_puts(&cmd, " run ");
+    sb_puts(&cmd, qp);
+    char *cmd_text = sb_finish(&cmd);
+    int rc = system(cmd_text);
+    tibyan_xfree(qs); tibyan_xfree(qp); tibyan_xfree(cmd_text);
+    printf("— انتهى التشغيل، بانتظار الحفظ التالي —\n");
+    fflush(stdout);
+#ifndef _WIN32
+    if (rc != -1 && WIFEXITED(rc)) return WEXITSTATUS(rc);
+    return rc == 0 ? 0 : 1;
+#else
+    return rc;
+#endif
+}
+int tool_watch(int argc, char **argv, const char *self_exe) {
+    const char *path = NULL;
+    bool once = false;
+    int interval_ms = 200;
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--once") == 0) once = true;
+        else if (strcmp(argv[i], "--interval-ms") == 0 && i + 1 < argc)
+            interval_ms = atoi(argv[++i]);
+        else if (argv[i][0] != '-' && !path) path = argv[i];
+        else {
+            tool_error("خيار غير معروف في watch",
+                       "استخدم: tibyan watch <ملف.tbn> [--once]");
+            return 1;
+        }
+    }
+    if (!path) {
+        tool_error("watch يحتاج ملفًا", "استخدم: tibyan watch <ملف.tbn>");
+        return 1;
+    }
+    if (interval_ms < 20) interval_ms = 20;
+    WatchList watched = {0};
+    watch_collect(path, &watched, 0);
+    int rc = watch_run_once(self_exe, path);
+    if (once) {
+        watch_free(&watched);
+        return rc;
+    }
+    for (;;) {
+        sleep_ms(interval_ms);
+        if (watch_changed(&watched, path)) {
+            sleep_ms(100); /* تهدئة: حفظ واحد قد يكتب على دفعات */
+            watch_changed(&watched, path);
+            watch_run_once(self_exe, path);
+        }
+    }
+}
+
+/* ================= الجلسة tibyan repl =================
+   الخلفية مترجم C، فالاستراتيجية: الجلسة كلها ملف .tbn مولّد،
+   كل سطر يُلحَق، يُعاد الترجمة والتشغيل، ويُطبع الجديد فقط.
+   tcc إن وُجد على PATH (ترجمة في أجزاء من الثانية)، وإلا cc.
+   الحالة تبقى بين الأسطر، ولا ملفات مؤقتة تُترَك خلفنا. */
+typedef struct {
+    char dir[1024];
+    char session[1200];
+    char prog[1200];
+    char out_path[1200];
+    char err_path[1200];
+    const char *self;
+    bool use_tcc;
+    StrBuf code;
+    char *prev_output;
+} Repl;
+static bool repl_compile_run(Repl *r, const char *candidate_code,
+                             char **output_out, char **error_out) {
+    *output_out = NULL;
+    *error_out = NULL;
+    if (!write_file_raw(r->session, candidate_code)) return false;
+    char *qs = shell_quote(r->self);
+    char *qsession = shell_quote(r->session);
+    char *qprog = shell_quote(r->prog);
+    char *qout = shell_quote(r->out_path);
+    char *qerr = shell_quote(r->err_path);
+    StrBuf cmd = {0};
+    sb_puts(&cmd, qs);
+    sb_puts(&cmd, " build ");
+    sb_puts(&cmd, qsession);
+    sb_puts(&cmd, " -o ");
+    sb_puts(&cmd, qprog);
+    if (r->use_tcc) sb_puts(&cmd, " --cc tcc");
+    sb_puts(&cmd, " >");
+    sb_puts(&cmd, qout);
+    sb_puts(&cmd, " 2>");
+    sb_puts(&cmd, qerr);
+    char *cmd_text = sb_finish(&cmd);
+    int rc = system(cmd_text);
+    tibyan_xfree(cmd_text);
+    bool ok = rc == 0;
+    if (!ok) {
+        *error_out = read_file_raw(r->err_path);
+        if (!*error_out) *error_out = tibyan_xstrdup("");
+    } else {
+        StrBuf run = {0};
+        sb_puts(&run, qprog);
+        sb_puts(&run, " >");
+        sb_puts(&run, qout);
+        sb_puts(&run, " 2>");
+        sb_puts(&run, qerr);
+        char *run_text = sb_finish(&run);
+        rc = system(run_text);
+        tibyan_xfree(run_text);
+        char *out = read_file_raw(r->out_path);
+        char *err = read_file_raw(r->err_path);
+        StrBuf all = {0};
+        if (out) sb_puts(&all, out);
+        if (err && err[0]) sb_puts(&all, err);
+        *output_out = sb_finish(&all);
+        tibyan_xfree(out);
+        tibyan_xfree(err);
+        ok = rc == 0;
+        if (!ok) *error_out = tibyan_xstrdup(*output_out);
+    }
+    tibyan_xfree(qs); tibyan_xfree(qsession); tibyan_xfree(qprog);
+    tibyan_xfree(qout); tibyan_xfree(qerr);
+    return ok;
+}
+static void repl_print_new(Repl *r, const char *output) {
+    const char *show = output;
+    if (r->prev_output &&
+        strncmp(output, r->prev_output, strlen(r->prev_output)) == 0)
+        show = output + strlen(r->prev_output);
+    fputs(show, stdout);
+    fflush(stdout);
+    tibyan_xfree(r->prev_output);
+    r->prev_output = tibyan_xstrdup(output);
+}
+static void repl_show_error(Repl *r, const char *err) {
+    /* لا نُظهر مسار الملف المؤقت للمستخدم */
+    const char *p = err;
+    size_t slen = strlen(r->session);
+    while (*p) {
+        if (strncmp(p, r->session, slen) == 0) {
+            fputs("الجلسة", stdout);
+            p += slen;
+        } else fputc(*p++, stdout);
+    }
+    fflush(stdout);
+}
+static bool repl_try_append(Repl *r, const char *addition) {
+    StrBuf candidate = {0};
+    if (r->code.buf) sb_puts(&candidate, r->code.buf);
+    sb_puts(&candidate, addition);
+    if (addition[0] && addition[strlen(addition)-1] != '\n')
+        sb_putc(&candidate, '\n');
+    char *candidate_text = sb_finish(&candidate);
+    char *output = NULL, *error = NULL;
+    bool ok = repl_compile_run(r, candidate_text, &output, &error);
+    if (ok) {
+        tibyan_xfree(r->code.buf);
+        r->code.buf = candidate_text;
+        r->code.len = strlen(candidate_text);
+        r->code.cap = r->code.len + 1;
+        repl_print_new(r, output ? output : "");
+    } else {
+        if (error && error[0]) repl_show_error(r, error);
+        tibyan_xfree(candidate_text);
+    }
+    tibyan_xfree(output);
+    tibyan_xfree(error);
+    return ok;
+}
+static bool line_is_statement(const char *t) {
+    static const char *starters[] = {
+        "متغير ", "ثابت ", "دالة ", "خارجي ", "بنية ", "تعداد ",
+        "استورد ", "اطبع(", "اكتب(", "لو ", "لو(", "طالما ", "طالما(",
+        "افعل", "لكل ", "اختر", "حاول", "أرجع", "ارجع", "كسر", "استمر",
+        "أرقام_عربية(", "أرقام_غربية(", NULL
+    };
+    for (int i = 0; starters[i]; i++)
+        if (starts_with(t, starters[i])) return true;
+    /* إسناد: اسم = ... أو اسم[...] = ... أو اسم.حقل = ... أو اسم++ */
+    const char *p = t;
+    while (*p && *p != ' ' && *p != '\t' && *p != '(') {
+        if (starts_with(p, "++") || starts_with(p, "--")) return true;
+        if (*p == '=' && p[1] != '=') return true;
+        if (starts_with(p, "+=") || starts_with(p, "-=") ||
+            starts_with(p, "*=") || starts_with(p, "/=") ||
+            starts_with(p, "%=")) return true;
+        p++;
+    }
+    return false;
+}
+static int bracket_balance(const char *s) {
+    int bal = 0;
+    bool in_str = false;
+    for (size_t i = 0; s[i]; i++) {
+        char c = s[i];
+        if (in_str) {
+            if (c == '\\') i++;
+            else if (c == '"') in_str = false;
+            continue;
+        }
+        if (c == '"') in_str = true;
+        else if (c == '(' || c == '{' || c == '[') bal++;
+        else if (c == ')' || c == '}' || c == ']') bal--;
+    }
+    return bal;
+}
+int tool_repl(int argc, char **argv, const char *self_exe) {
+    (void)argc; (void)argv;
+    Repl r;
+    memset(&r, 0, sizeof r);
+    r.self = self_exe;
+#ifndef _WIN32
+    snprintf(r.dir, sizeof r.dir, "/tmp/tibyan-repl-XXXXXX");
+    if (!mkdtemp(r.dir)) {
+        tool_error("تعذّر إنشاء مجلد مؤقت للجلسة", "تأكد من صلاحية الكتابة في /tmp");
+        return 1;
+    }
+    r.use_tcc = system("command -v tcc >/dev/null 2>&1") == 0;
+    bool tty = isatty(STDIN_FILENO);
+#else
+    const char *tmp = getenv("TEMP");
+    snprintf(r.dir, sizeof r.dir, "%s\\tibyan-repl-%lu",
+             tmp ? tmp : ".", (unsigned long)GetCurrentProcessId());
+    _mkdir(r.dir);
+    r.use_tcc = system("where tcc >nul 2>nul") == 0;
+    bool tty = _isatty(_fileno(stdin));
+#endif
+    snprintf(r.session, sizeof r.session, "%s/session.tbn", r.dir);
+    snprintf(r.prog, sizeof r.prog, "%s/prog%s", r.dir,
+#ifdef _WIN32
+             ".exe"
+#else
+             ""
+#endif
+    );
+    snprintf(r.out_path, sizeof r.out_path, "%s/out.txt", r.dir);
+    snprintf(r.err_path, sizeof r.err_path, "%s/err.txt", r.dir);
+    r.prev_output = tibyan_xstrdup("");
+    if (tty) {
+        puts("تبيان — جلسة تفاعلية. :مساعدة للأوامر، :خروج للإنهاء.");
+        if (r.use_tcc) puts("(يُستخدم tcc لترجمة سريعة)");
+    }
+    StrBuf pending = {0};
+    char linebuf[8192];
+    for (;;) {
+        if (tty) {
+            fputs(pending.len ? "... " : "تبيان> ", stdout);
+            fflush(stdout);
+        }
+        if (!fgets(linebuf, sizeof linebuf, stdin)) break;
+        char *t = trim_dup(linebuf);
+        if (pending.len == 0 && t[0] == ':') {
+            if (strcmp(t, ":خروج") == 0) { tibyan_xfree(t); break; }
+            if (strcmp(t, ":تصفير") == 0) {
+                tibyan_xfree(r.code.buf);
+                memset(&r.code, 0, sizeof r.code);
+                tibyan_xfree(r.prev_output);
+                r.prev_output = tibyan_xstrdup("");
+                if (tty) puts("صُفّرت الجلسة.");
+            } else if (starts_with(t, ":تحميل ")) {
+                char *path = trim_dup(t + strlen(":تحميل "));
+                char *content = read_file_raw(path);
+                if (!content) {
+                    char msg[512];
+                    snprintf(msg, sizeof msg, "لا يمكن فتح الملف: %s", path);
+                    tool_error(msg, "تأكد من وجود الملف ومن صحة المسار");
+                } else {
+                    repl_try_append(&r, content);
+                    tibyan_xfree(content);
+                }
+                tibyan_xfree(path);
+            } else if (strcmp(t, ":مساعدة") == 0) {
+                puts(":خروج إنهاء | :تصفير مسح الجلسة | :تحميل ملف تحميل ملف .tbn");
+                puts("اكتب تعبيرًا ليُطبع، أو جملة/تصريحًا ليبقى في الجلسة.");
+            } else {
+                tool_error("أمر جلسة غير معروف", "جرّب :مساعدة");
+            }
+            tibyan_xfree(t);
+            continue;
+        }
+        if (t[0] == 0 && pending.len == 0) { tibyan_xfree(t); continue; }
+        sb_puts(&pending, t);
+        sb_putc(&pending, '\n');
+        tibyan_xfree(t);
+        if (bracket_balance(pending.buf) > 0) continue; /* سطر مكمّل */
+        char *unit = trim_dup(pending.buf);
+        tibyan_xfree(pending.buf);
+        memset(&pending, 0, sizeof pending);
+        if (line_is_statement(unit)) {
+            repl_try_append(&r, unit);
+        } else {
+            /* تعبير: اطبعه. إن كان نداء فراغ، جرّبه جملة كما هو. */
+            StrBuf wrapped = {0};
+            sb_puts(&wrapped, "اطبع(");
+            sb_puts(&wrapped, unit);
+            sb_puts(&wrapped, ")");
+            char *wrapped_text = sb_finish(&wrapped);
+            /* محاولة صامتة أولًا حتى لا نطبع خطأين */
+            StrBuf candidate = {0};
+            if (r.code.buf) sb_puts(&candidate, r.code.buf);
+            sb_puts(&candidate, wrapped_text);
+            sb_putc(&candidate, '\n');
+            char *candidate_text = sb_finish(&candidate);
+            char *output = NULL, *error = NULL;
+            bool ok = repl_compile_run(&r, candidate_text, &output, &error);
+            if (ok) {
+                tibyan_xfree(r.code.buf);
+                r.code.buf = candidate_text;
+                r.code.len = strlen(candidate_text);
+                r.code.cap = r.code.len + 1;
+                repl_print_new(&r, output ? output : "");
+            } else {
+                tibyan_xfree(candidate_text);
+                if (!repl_try_append(&r, unit) && error && error[0]) {
+                    /* الخطأ الأصلي من صيغة الطباعة أوضح عادة */
+                }
+            }
+            tibyan_xfree(output);
+            tibyan_xfree(error);
+            tibyan_xfree(wrapped_text);
+        }
+        tibyan_xfree(unit);
+    }
+    tibyan_xfree(pending.buf);
+    tibyan_xfree(r.code.buf);
+    tibyan_xfree(r.prev_output);
+    remove(r.session);
+    remove(r.prog);
+    remove(r.out_path);
+    remove(r.err_path);
+#ifndef _WIN32
+    rmdir(r.dir);
+#else
+    _rmdir(r.dir);
+#endif
+    return 0;
+}
