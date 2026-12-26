@@ -46,7 +46,14 @@
   .s{color:var(--str)} .n{color:var(--num)} .c{color:var(--cm);font-style:italic}
   .o{color:var(--op)}
   .ghost{color:#5b6675}          /* الاقتراح باهت، في مكانه من السطر */
-  .ghost i{color:#3a4553;font-style:normal}
+  /* خطوط الربط: تُظهر أن السطر تابع للكتلة التي فوقه */
+  #guides{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+  .guide{position:absolute;width:1px;border-radius:1px}
+  .guide.g-ok{background:#2f6f3e}
+  .guide.g-bad{background:#a3352f}
+  .elbow{position:absolute;height:1px;width:7px;border-radius:1px}
+  .elbow.g-ok{background:#2f6f3e}
+  .elbow.g-bad{background:#a3352f}
   #out{flex:1;overflow:auto;padding:12px;margin:0;font:14px/1.6 ui-monospace,monospace;
     white-space:pre-wrap;word-break:break-word;color:#c9d1d9}
   .status{padding:5px 12px;font-size:13px;border-top:1px solid var(--line);background:var(--panel)}
@@ -74,6 +81,7 @@
     <div class="editwrap">
       <div id="gutter">1</div>
       <div class="codewrap">
+        <div id="guides"></div>
         <pre id="hl"></pre>
         <textarea id="code" spellcheck="false" autocomplete="off"></textarea>
       </div>
@@ -92,6 +100,7 @@ const withKey = p => KEY ? p + '?k=' + encodeURIComponent(KEY) : p;
 
 const codeEl = document.getElementById('code');
 const hlEl   = document.getElementById('hl');
+const guidesEl = document.getElementById('guides');
 const gutter = document.getElementById('gutter');
 const outEl  = document.getElementById('out');
 const errEl  = document.getElementById('errbox');
@@ -175,6 +184,61 @@ function highlight(){
   hlEl.innerHTML = html + '\n';
   hlEl.scrollTop = codeEl.scrollTop;
   hlEl.scrollLeft = codeEl.scrollLeft;
+  guidesEl.style.transform = 'translateY(' + (-codeEl.scrollTop) + 'px)';
+}
+
+/* خطوط الربط: عمود لكل مستوى بادئة، أخضر إن كانت من مضاعفات ٤ وأحمر إن لا،
+   مع وصلة أفقية عند أول سطر في الكتلة. */
+let charW = 0;
+function measureChar(){
+  if (charW) return charW;
+  const probe = document.createElement('span');
+  probe.style.cssText = 'position:absolute;visibility:hidden;white-space:pre';
+  probe.style.font = getComputedStyle(codeEl).font;
+  probe.textContent = '٠'.repeat(20);
+  document.body.appendChild(probe);
+  charW = probe.getBoundingClientRect().width / 20;
+  probe.remove();
+  return charW;
+}
+
+function drawGuides(){
+  const cs = getComputedStyle(codeEl);
+  const lh = parseFloat(cs.lineHeight) || 21.7;
+  const padR = parseFloat(cs.paddingRight) || 12;
+  const padT = parseFloat(cs.paddingTop) || 12;
+  const cw = measureChar() || 8;
+  const lines = codeEl.value.split('\n');
+  const frag = document.createDocumentFragment();
+  let prev = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    const lead = ln.match(/^[ \t]*/)[0].length;
+    const blank = ln.trim() === '';
+    if (!blank && lead > 0) {
+      const ok = lead % 4 === 0;
+      const levels = Math.ceil(lead / 4);
+      const cls = ok ? 'g-ok' : 'g-bad';
+      for (let L = 1; L <= levels; L++) {
+        const d = document.createElement('div');
+        d.className = 'guide ' + cls;
+        d.style.top = (padT + i * lh) + 'px';
+        d.style.height = lh + 'px';
+        d.style.right = (padR + (L - 1) * 4 * cw + cw * 0.5) + 'px';
+        frag.appendChild(d);
+      }
+      if (lead > prev) {              /* أول سطر في الكتلة: وصلة نحو النص */
+        const e = document.createElement('div');
+        e.className = 'elbow ' + cls;
+        e.style.top = (padT + i * lh + lh * 0.55) + 'px';
+        e.style.right = (padR + (levels - 1) * 4 * cw + cw * 0.5) + 'px';
+        frag.appendChild(e);
+      }
+    }
+    if (!blank) prev = lead;
+  }
+  guidesEl.replaceChildren(frag);
+  guidesEl.style.transform = 'translateY(' + (-codeEl.scrollTop) + 'px)';
 }
 
 function syncGutter(){
@@ -212,7 +276,7 @@ function acceptGhost(){
   codeEl.value = v.slice(0, ghost.start) + ghost.full + v.slice(ghost.end);
   const p = ghost.start + ghost.full.length;
   codeEl.setSelectionRange(p, p);
-  ghost = null; highlight(); syncGutter(); save();
+  ghost = null; highlight(); syncGutter(); drawGuides(); save();
   return true;
 }
 
@@ -221,7 +285,7 @@ codeEl.addEventListener('scroll', () => {
   hlEl.scrollTop = codeEl.scrollTop; hlEl.scrollLeft = codeEl.scrollLeft;
   gutter.scrollTop = codeEl.scrollTop;
 });
-codeEl.addEventListener('input', () => { ghostOff = false; highlight(); syncGutter(); save(); });
+codeEl.addEventListener('input', () => { ghostOff = false; highlight(); syncGutter(); drawGuides(); save(); });
 
 codeEl.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); run('التشغيل'); return; }
@@ -234,7 +298,7 @@ codeEl.addEventListener('keydown', e => {
     e.preventDefault();
     const s2 = codeEl.selectionStart;
     codeEl.setRangeText('    ', s2, codeEl.selectionEnd, 'end');
-    highlight(); syncGutter(); save();
+    highlight(); syncGutter(); drawGuides(); save();
   }
 });
 
@@ -242,7 +306,7 @@ function save(){ localStorage.setItem('tibyan.code', codeEl.value); }
 
 const saved = localStorage.getItem('tibyan.code');
 codeEl.value = saved !== null ? saved : START;
-highlight(); syncGutter();
+highlight(); syncGutter(); drawGuides();
 
 /* ---------- التشغيل ---------- */
 async function call(path, label){
@@ -289,7 +353,7 @@ document.getElementById('fmt').onclick = async () => {
     const res = await fetch(withKey('/fmt'), {method:'POST', body: codeEl.value});
     const data = await res.json();
     if (data.code === 0 && data.stdout) {
-      codeEl.value = data.stdout; save(); highlight(); syncGutter();
+      codeEl.value = data.stdout; save(); highlight(); syncGutter(); drawGuides();
       statusEl.textContent = '✓ نُسّق الملف'; statusEl.className = 'status ok';
       errEl.style.display = 'none';
     } else {
