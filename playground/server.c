@@ -95,6 +95,34 @@ static int run_tibyan(const char *code, const char *mode, char **out_o, char **o
     fwrite(code, 1, strlen(code), f);
     fclose(f);
 
+    /* أمثلة الإخوة: ننسخ ملفات examples/ إلى المجلد المؤقت حتى يعمل
+       «استورد» بين الأمثلة. الملف الرئيسي لا يُنسخ فوق كود المستخدم. */
+    char exdir[512];
+    snprintf(exdir, sizeof exdir, "%s/examples", g_root);
+    DIR *ed = opendir(exdir);
+    if (ed) {
+        struct dirent *de;
+        while ((de = readdir(ed))) {
+            size_t ln = strlen(de->d_name);
+            if (ln < 5 || strcmp(de->d_name + ln - 4, ".tbn") != 0) continue;
+            if (!strcmp(de->d_name, "main.tbn")) continue;
+            char from[900], to[900];
+            snprintf(from, sizeof from, "%s/%s", exdir, de->d_name);
+            snprintf(to, sizeof to, "%s/%s", dir, de->d_name);
+            FILE *fi = fopen(from, "rb");
+            if (!fi) continue;
+            FILE *fo = fopen(to, "wb");
+            if (fo) {
+                char buf2[4096];
+                size_t r2;
+                while ((r2 = fread(buf2, 1, sizeof buf2, fi)) > 0) fwrite(buf2, 1, r2, fo);
+                fclose(fo);
+            }
+            fclose(fi);
+        }
+        closedir(ed);
+    }
+
     char cmd[1200];
     snprintf(cmd, sizeof cmd, "'%s' %s '%s' > '%s' 2> '%s'",
              g_tibyan, mode, src, so, se);
@@ -116,7 +144,26 @@ static int run_tibyan(const char *code, const char *mode, char **out_o, char **o
             *w = 0;
         }
     }
-    unlink(src); unlink(so); unlink(se); rmdir(dir);
+    unlink(src); unlink(so); unlink(se);
+    /* تنظيف نسخ الأمثلة قبل حذف المجلد */
+    {
+        char exdir2[512];
+        snprintf(exdir2, sizeof exdir2, "%s/examples", g_root);
+        DIR *ed2 = opendir(exdir2);
+        if (ed2) {
+            struct dirent *de;
+            while ((de = readdir(ed2))) {
+                size_t ln = strlen(de->d_name);
+                if (ln < 5 || strcmp(de->d_name + ln - 4, ".tbn") != 0) continue;
+                if (!strcmp(de->d_name, "main.tbn")) continue;
+                char p2[900];
+                snprintf(p2, sizeof p2, "%s/%s", dir, de->d_name);
+                unlink(p2);
+            }
+            closedir(ed2);
+        }
+    }
+    rmdir(dir);
     return status;
 }
 
