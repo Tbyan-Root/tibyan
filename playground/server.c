@@ -277,13 +277,21 @@ int main(int argc, char **argv) {
         char *body = strstr(buf, "\r\n\r\n");
         body = body ? body + 4 : buf + got;
 
+        char *qmark = strchr(path, '?');
+        if (qmark) *qmark = 0;   /* المسار وحده للتوجيه */
+
+        /* فحص صحة الخدمة: قبل المفتاح، حتى تستطيع منصات الاستضافة قراءته */
+        if (!strcmp(path, "/health")) {
+            respond_text(fd, 200, "ok");
+            close(fd);
+            continue;
+        }
+
         if (!key_ok(target)) {
             respond_text(fd, 403, "مفتاح غير صحيح");
             close(fd);
             continue;
         }
-        char *qmark = strchr(path, '?');
-        if (qmark) *qmark = 0;   /* المسار وحده للتوجيه */
 
         if (!strcmp(method, "GET") && !strcmp(path, "/")) {
             serve_file(fd, "playground/index.html", "text/html; charset=utf-8");
