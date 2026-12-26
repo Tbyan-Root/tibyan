@@ -15,3 +15,9 @@ src/runtime_text.h
 tools/gen_runtime
 tibyan
 editor-test
+
+# مخرجات أمثلة تُكتب وقت التشغيل
+/صفحة.html
+/مبيعات.csv
+/examples/صفحة.html
+/examples/مبيعات.csv
