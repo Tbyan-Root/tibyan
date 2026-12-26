@@ -427,6 +427,7 @@ static Expr *parse_cmp(Parser *p) {
     Expr *result = NULL;
     for (;;) {
         const char *op = NULL;
+        bool not_in = false;
         Token *t = cur(p);
         switch (t->kind) {
         case TK_LT: op = "<"; break;
@@ -435,17 +436,16 @@ static Expr *parse_cmp(Parser *p) {
         case TK_GE: op = ">="; break;
         case TK_IN: op = "في"; break;
         case TK_NOT:
-            if (p->pos + 1 < p->n && p->toks[p->pos + 1].kind == TK_IN)
-                op = "ليس_في";
+            if (p->pos + 1 < p->n && p->toks[p->pos + 1].kind == TK_IN) { op = "في"; not_in = true; }
             break;
         default: break;
         }
         if (!op) break;
         advance(p);
-        if (strcmp(op, "ليس_في") == 0) advance(p);
+        if (not_in) advance(p);
         Expr *right = parse_shift(p);
         Expr *e = new_expr(EX_BINARY, t);
-        e->str = tibyan_xstrdup(op);
+        e->str = tibyan_xstrdup(not_in ? "ليس_في" : op);
         e->left = left; e->right = right;
         if (result) {
             Expr *both = new_expr(EX_BINARY, t);

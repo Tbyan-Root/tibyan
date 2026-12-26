@@ -293,6 +293,17 @@ static const Keyword KEYWORDS[] = {
     {NULL, TK_EOF, TY_UNKNOWN}
 };
 
+/* وضع متسامح للمنسّق فقط: يقبل أي مسافة بادئة ويحوّل التاب إلى ٤ مسافات،
+   لأن مهمة fmt تصحيح البادئة لا رفض الملف بسببها. */
+static bool lex_lenient = false;
+
+TokenList lex_source_lenient(const char *file, const char *src) {
+    lex_lenient = true;
+    TokenList l = lex_source(file, src);
+    lex_lenient = false;
+    return l;
+}
+
 TokenList lex_source(const char *file, const char *src) {
     TokenList l = {0};
     const unsigned char *s = (const unsigned char *)src;
@@ -330,7 +341,7 @@ TokenList lex_source(const char *file, const char *src) {
                     tibyan_error(file, line, msg,
                         "استخدم مسافات فقط: ٤ مسافات لكل مستوى، بلا تاب أبدًا");
                 }
-                if (col % 4 != 0) {
+                if (col % 4 != 0 && !lex_lenient) {
                     char msg[256], col_ar[64], sp_ar[64];
                     tibyan_arabic_number(col + 1, col_ar, sizeof col_ar);
                     tibyan_arabic_number(col, sp_ar, sizeof sp_ar);
@@ -352,6 +363,8 @@ TokenList lex_source(const char *file, const char *src) {
                         push_simple(&l, TK_DEDENT, file, line);
                     }
                     if (col != indent_stack[indent_sp]) {
+                        if (lex_lenient) { indent_stack[indent_sp] = col; i = j;
+                            at_line_start = false; continue; }
                         char msg[256], col_ar[64];
                         tibyan_arabic_number(col + 1, col_ar, sizeof col_ar);
                         snprintf(msg, sizeof msg,

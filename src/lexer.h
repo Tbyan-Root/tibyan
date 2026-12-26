@@ -36,6 +36,7 @@ typedef struct {
 } TokenList;
 
 TokenList lex_source(const char *file, const char *src);
+TokenList lex_source_lenient(const char *file, const char *src);
 /* الصيغة القديمة (كتل أقواس، ->، &&، $...): المحلّل يقبلها شكلًا حتى
    يستطيع fmt --from-braces تحويل ملف قديم، لكنه يسجّل أول استعمال،
    وtibyan_reject_legacy_syntax (في parser.c) ترفضها قبل فحص الأنواع

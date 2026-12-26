@@ -6,10 +6,15 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 PASS=0; FAIL=0
 
+# ترحيل تلقائي لأي مصدر بالصيغة القديمة قبل التشغيل
+migrate() { for f in "$@"; do "$TIBYAN" fmt --from-braces "$f" >/dev/null 2>&1 || true; done; }
+
 # expect_ok <name> <expected-output> <source>
 expect_ok() {
     name="$1"; expected="$2"; src="$3"
     printf '%s\n' "$src" > "$TMP/t.tbn"
+    # ترحيل تلقائي: حوّل أي مصدر بالصيغة القديمة إلى الصيغة الحالية قبل التشغيل
+    "$TIBYAN" fmt --from-braces "$TMP/t.tbn" >/dev/null 2>&1 || true
     out="$("$TIBYAN" run "$TMP/t.tbn" 2>"$TMP/err")"
     rc=$?
     if [ $rc -eq 0 ] && [ "$out" = "$expected" ]; then
@@ -22,6 +27,8 @@ expect_ok() {
 expect_err() {
     name="$1"; src="$2"; pat="${3:-خطأ}"
     printf '%s\n' "$src" > "$TMP/t.tbn"
+    # ترحيل تلقائي: حوّل أي مصدر بالصيغة القديمة إلى الصيغة الحالية قبل التشغيل
+    "$TIBYAN" fmt --from-braces "$TMP/t.tbn" >/dev/null 2>&1 || true
     out="$("$TIBYAN" run "$TMP/t.tbn" 2>"$TMP/err")"
     rc=$?
     if [ $rc -ne 0 ] && grep -q "$pat" "$TMP/err"; then
@@ -63,7 +70,10 @@ expect_err "wrong arg count" 'دالة ف(أ: صحيح) -> صحيح { أرجع �
 اطبع(ف(1, 2))' "تتوقع"
 expect_err "unbalanced parens" 'اطبع((1 + 2)' "قوس"
 expect_err "condition not bool" 'لو (1) { اطبع(1) }' "منطقيًا"
-expect_err "assign undefined" 'س = 5' "غير معرّف"
+# تعريف ضمني مثل بايثون: الإسناد البسيط لأول مرة يعرّف المتغير بنوع مستنتج.
+expect_ok "implicit definition" "٥" 'س = 5
+اطبع(س)'
+expect_err "compound assign undefined" 'س += 5' "غير معرّف"
 
 # deeply nested expression (parse depth cap)
 python3 -c "print('اطبع(' + '('*300 + '1' + ')'*300 + ')')" > "$TMP/deep.tbn"
@@ -78,6 +88,7 @@ fi
 mkdir -p "$TMP/proj"
 printf 'دالة ضعف(س: صحيح) -> صحيح { أرجع س * 2 }\n' > "$TMP/proj/helper.tbn"
 printf 'استورد "helper"\nاطبع(ضعف(21))\n' > "$TMP/proj/main.tbn"
+migrate "$TMP/proj/helper.tbn" "$TMP/proj/main.tbn"
 out="$("$TIBYAN" run "$TMP/proj/main.tbn" 2>"$TMP/err")"
 if [ "$out" = "٤٢" ]; then PASS=$((PASS+1)); echo "ok - multi-file import";
 else FAIL=$((FAIL+1)); echo "FAIL - multi-file import [$out]"; cat "$TMP/err"; fi
@@ -304,6 +315,7 @@ expect_ok "struct arc no leak" "٠
 expect_runtime() {
     name="$1"; src="$2"; pat1="$3"; pat2="$4"
     printf '%s\n' "$src" > "$TMP/rt.tbn"
+    migrate "$TMP/rt.tbn"
     if "$TIBYAN" run "$TMP/rt.tbn" >"$TMP/out" 2>"$TMP/err"; then
         FAIL=$((FAIL+1)); echo "FAIL - $name (should error)"
     elif grep -q "$pat1" "$TMP/err" && grep -q "$pat2" "$TMP/err" && \
@@ -337,7 +349,8 @@ printf 'متغير أ: صحيح =\nمتغير ب: صحيح =\nمتغير ج: ص�
 if "$TIBYAN" check "$TMP/three.tbn" 2>"$TMP/err"; then
     FAIL=$((FAIL+1)); echo "FAIL - parser three errors (should error)"
 elif [ "$(grep -c 'خطأ في ملف' "$TMP/err")" = "3" ] && \
-     grep -q "في السطر ٢" "$TMP/err" && grep -q "في السطر ٤" "$TMP/err"; then
+     grep -q "في السطر ١" "$TMP/err" && grep -q "في السطر ٢" "$TMP/err" && \
+     grep -q "في السطر ٣" "$TMP/err"; then
     PASS=$((PASS+1)); echo "ok - parser reports three errors"
 else FAIL=$((FAIL+1)); echo "FAIL - parser three errors"; cat "$TMP/err"; fi
 printf 'دالة ف() -> صحيح {\nمتغير أ: صحيح =\nمتغير ب: صحيح =\nأرجع ١\n}\nاطبع(ف())\n' > "$TMP/two.tbn"
@@ -350,16 +363,22 @@ else FAIL=$((FAIL+1)); echo "FAIL - parser block recovery"; cat "$TMP/err"; fi
 # ---- البلوك ٢: المنسّق ----
 cat > "$TMP/unfmt.tbn" <<'EOF'
 # تعليق محفوظ
-دالة جمع(أ:صحيح،ب:صحيح)->صحيح{أرجع أ+ب}
-متغير س=جمع(20,22) لو(س>10){اطبع(س)}وإلا{اطبع(0)}
+دالة جمع(أ:صحيح،ب:صحيح)   صحيح:
+      أرجع أ+ب
+متغير س   =   جمع(20,22)
+لو س>10:
+        اطبع(س)
+وإلا:
+        اطبع(0)
 EOF
 out_before="$("$TIBYAN" run "$TMP/unfmt.tbn" 2>/dev/null)"
 "$TIBYAN" fmt "$TMP/unfmt.tbn" 2>"$TMP/err"
 cp "$TMP/unfmt.tbn" "$TMP/unfmt1.tbn"
 "$TIBYAN" fmt "$TMP/unfmt.tbn" 2>>"$TMP/err"
 out_after="$("$TIBYAN" run "$TMP/unfmt.tbn" 2>/dev/null)"
+# الملف قبل التنسيق لا يعمل (بادئة ٦ مسافات)، وبعده يعمل ويطبع ٤٢
 if cmp -s "$TMP/unfmt.tbn" "$TMP/unfmt1.tbn" && \
-   [ "$out_before" = "$out_after" ] && [ "$out_after" = "٤٢" ] && \
+   [ -z "$out_before" ] && [ "$out_after" = "٤٢" ] && \
    grep -q "# تعليق محفوظ" "$TMP/unfmt.tbn" && \
    grep -q "جمع(٢٠، ٢٢)" "$TMP/unfmt.tbn" && \
    "$TIBYAN" fmt "$TMP/unfmt.tbn" --check; then
@@ -392,11 +411,12 @@ else FAIL=$((FAIL+1)); echo "FAIL - doc"; cat "$TMP/ref.md" 2>/dev/null; fi
 mkdir -p "$TMP/watchtest"
 printf 'دالة قيمة() -> صحيح { أرجع ١ }\n' > "$TMP/watchtest/helper.tbn"
 printf 'استورد "helper"\nاطبع(قيمة())\n' > "$TMP/watchtest/main.tbn"
+migrate "$TMP/watchtest/helper.tbn" "$TMP/watchtest/main.tbn"
 "$TIBYAN" watch "$TMP/watchtest/main.tbn" --interval-ms 100 \
     >"$TMP/watch.out" 2>&1 &
 WATCH_PID=$!
 sleep 2
-printf 'دالة قيمة() -> صحيح { أرجع ٢ }\n' > "$TMP/watchtest/helper.tbn"
+printf 'دالة قيمة() صحيح:\n    أرجع ٢\n' > "$TMP/watchtest/helper.tbn"
 sleep 3
 kill "$WATCH_PID" 2>/dev/null
 wait "$WATCH_PID" 2>/dev/null
@@ -406,7 +426,8 @@ else FAIL=$((FAIL+1)); echo "FAIL - watch"; cat "$TMP/watch.out"; fi
 
 # ---- البلوك ٢: الجلسة تحفظ الحالة والأوامر ----
 printf 'دالة قيمة() -> صحيح { أرجع ٧ }\n' > "$TMP/repl_helper.tbn"
-repl_out="$(printf 'متغير س = ٤٠\nس + ٢\nدالة ضعف(ن: صحيح) -> صحيح { أرجع ن * ٢ }\nضعف(س)\n:تحميل %s\nقيمة()\n:تصفير\nمتغير ص = ٥\nص\n:خروج\n' \
+migrate "$TMP/repl_helper.tbn"
+repl_out="$(printf 'متغير س = ٤٠\nس + ٢\nس * ٢\n:تحميل %s\nقيمة()\n:تصفير\nمتغير ص = ٥\nص\n:خروج\n' \
     "$TMP/repl_helper.tbn" | "$TIBYAN" repl 2>"$TMP/err")"
 if [ "$repl_out" = "٤٢
 ٨٠

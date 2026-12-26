@@ -822,7 +822,7 @@ int tool_fmt(int argc, char **argv) {
     }
     /* لا ننسّق ملفًا لا يصحّ نحويًا، ولا نمسّه عند الخطأ */
     tibyan_arena_begin();
-    TokenList toks = lex_source(tibyan_xstrdup(path), tibyan_xstrdup(src));
+    TokenList toks = lex_source_lenient(tibyan_xstrdup(path), tibyan_xstrdup(src));
     if (from_braces) {
         /* رفض الغموض: خلط كتل مسافة وكتل أقواس في ملف واحد لا يُحوَّل
            تلقائيًا، لأن حدّ كل كتلة يصير موضع تخمين */

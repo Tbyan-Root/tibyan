@@ -570,6 +570,14 @@ static TBN_UNUSED TbnList *tbn_list_of(int64_t n, ...) {
     va_end(ap);
     return l;
 }
+/* لقطة مستقرّة من القائمة تُستخدم في التكرار: إضافة عناصر للأصلية داخل
+   جسم الحلقة لا تمدّ التسلسل، وحذفها لا يكسره. */
+static TBN_UNUSED TbnList *tbn_list_snapshot(TbnList *l) {
+    TbnList *r = tbn_list_new();
+    if (!l) return r;
+    for (size_t i = 0; i < l->len; i++) tbn_list_push_raw(r, l->items[i]);
+    return r;
+}
 static TBN_UNUSED TbnValue tbn_list_get(TbnList *l, int64_t idx) {
     if (!l) tbn_null_error();
     int64_t orig = idx;
