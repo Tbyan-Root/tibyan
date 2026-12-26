@@ -11,3 +11,7 @@
 *.tibyan-tmp.c
 tibyan-run-tmp*
 tibyan-bench-tmp*
+src/runtime_text.h
+tools/gen_runtime
+tibyan
+editor-test

@@ -9,6 +9,12 @@ DESTDIR ?=
 BINDIR := $(DESTDIR)$(PREFIX)/bin
 MANDIR := $(DESTDIR)$(PREFIX)/share/man/man1
 
+tools/gen_runtime: tools/gen_runtime.c
+	$(CC) $(CFLAGS) -o $@ $<
+
+src/runtime_text.h: src/runtime_template.c tools/gen_runtime
+	./tools/gen_runtime src/runtime_template.c src/runtime_text.h
+
 all: tibyan
 
 tibyan: $(SRC) $(HDR) VERSION
@@ -36,6 +42,6 @@ release: tibyan
 	sh tools/make_release.sh $(VERSION)
 
 clean:
-	rm -f tibyan editor-test
+	rm -f tibyan editor-test tools/gen_runtime src/runtime_text.h
 
 .PHONY: all test install uninstall release clean
