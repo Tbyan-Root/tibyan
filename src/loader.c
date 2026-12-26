@@ -214,6 +214,37 @@ static void merge_into(Program *dst, Program *src) {
     }
 }
 
+/* حقن مكتبة قياسية مكتوبة بتبيان مع تبعياتها: مكتبة تستورد مكتبة
+   أخرى يجب أن تُحقن دوالها هي أيضًا، وإلا صار الاستيراد داخلها بلا معنى. */
+static void inject_lib_src(Program *merged, const char *module, StrNode **libs_done) {
+    if (list_contains(*libs_done, module)) return;
+    list_push(libs_done, tibyan_xstrdup(module));
+    bool seen = false;
+    for (size_t j = 0; j < merged->nlibs; j++)
+        if (strcmp(merged->libs[j], module) == 0) seen = true;
+    if (!seen) {
+        if (merged->nlibs == merged->caplibs) {
+            merged->caplibs = merged->caplibs ? merged->caplibs * 2 : 8;
+            merged->libs = tibyan_xrealloc(merged->libs, merged->caplibs * sizeof(char *));
+        }
+        merged->libs[merged->nlibs++] = tibyan_xstrdup(module);
+    }
+    for (int li = 0; TIBYAN_LIB_SRCS[li].lib; li++) {
+        if (strcmp(TIBYAN_LIB_SRCS[li].lib, module) != 0) continue;
+        TokenList lt = lex_source(tibyan_xstrdup(module),
+                                  tibyan_xstrdup(TIBYAN_LIB_SRCS[li].src));
+        Program *lp = parse_tokens(lt);
+        /* ما تستورده المكتبة يُحقن أولًا، وإلا لم تجد دوالها */
+        for (Import *li2 = lp->imports; li2; li2 = li2->next) {
+            if (tibyan_is_stdlib(li2->module))
+                inject_lib_src(merged, li2->module, libs_done);
+        }
+        merge_into(merged, lp);
+        break;
+    }
+}
+
+
 static Program *load_rec(const char *path, StrNode **stack, StrNode **done,
                          StrNode **libs_done,
                          const char *err_file, int err_line) {
@@ -239,26 +270,8 @@ static Program *load_rec(const char *path, StrNode **stack, StrNode **done,
         if (tibyan_is_stdlib(im->module)) {
             /* إزالة تكرار عالمية: مكتبة قياسية تُحقن مرة واحدة في
                البرنامج كله مهما تعددت الملفات المستوردة لها */
-            bool seen = list_contains(*libs_done, im->module);
-            if (!seen) {
-                if (merged->nlibs == merged->caplibs) {
-                    merged->caplibs = merged->caplibs ? merged->caplibs * 2 : 8;
-                    merged->libs = tibyan_xrealloc(merged->libs,
-                                                   merged->caplibs * sizeof(char *));
-                }
-                merged->libs[merged->nlibs++] = tibyan_xstrdup(im->module);
-                list_push(libs_done, tibyan_xstrdup(im->module));
-                /* دوال مكتوبة بتبيان نفسها تُدمج عند الاستيراد */
-                for (int li = 0; TIBYAN_LIB_SRCS[li].lib; li++) {
-                    if (strcmp(TIBYAN_LIB_SRCS[li].lib, im->module) == 0) {
-                        TokenList lt = lex_source(
-                            tibyan_xstrdup(im->module),
-                            tibyan_xstrdup(TIBYAN_LIB_SRCS[li].src));
-                        Program *lp = parse_tokens(lt);
-                        merge_into(merged, lp);
-                    }
-                }
-            }
+            /* تُحقن المكتبة ودوالها المكتوبة بتبيان وتَبَعياتها مرة واحدة */
+            inject_lib_src(merged, im->module, libs_done);
             continue;
         }
         char *mp = module_path(path, im->module);

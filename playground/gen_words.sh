@@ -20,7 +20,7 @@ only_arabic() { awk '{ s=$0; gsub(/[0-9_]/,"",s); if (s !~ /[!-~]/ && length($0)
         | only_arabic | sort -u > "$TMP"
     printf '"builtins":[%s],' "$(json_list < "$TMP")"
 
-    grep -oE '(عرّف|عرف) [^(]*' src/stdlib_tibyan.h | sed 's/^عرّف //;s/^عرف //' \
+    grep -oE '(عرّف|عرف|دالة) [^(]*' src/stdlib_tibyan.h | sed 's/^عرّف //;s/^عرف //;s/^دالة //' \
         | tr -d ' \r' | only_arabic | sort -u > "$TMP"
     printf '"libs":[%s]}\n' "$(json_list < "$TMP")"
 } > "$OUT"
