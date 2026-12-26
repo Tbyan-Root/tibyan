@@ -1,0 +1,41 @@
+CC ?= cc
+CFLAGS ?= -std=c11 -Wall -Wextra -Werror -O2
+VERSION := $(shell cat VERSION)
+CFLAGS += -DTIBYAN_VERSION=\"$(VERSION)\"
+SRC := src/lexer.c src/parser.c src/typecheck.c src/codegen.c src/loader.c src/stdlib.c src/editor.c src/tools.c src/main.c
+HDR := src/ast.h src/lexer.h src/parser.h src/typecheck.h src/codegen.h src/loader.h src/stdlib.h src/runtime_text.h src/editor.h src/tools.h src/version.h
+PREFIX ?= /usr/local
+DESTDIR ?=
+BINDIR := $(DESTDIR)$(PREFIX)/bin
+MANDIR := $(DESTDIR)$(PREFIX)/share/man/man1
+
+all: tibyan
+
+tibyan: $(SRC) $(HDR) VERSION
+	$(CC) $(CFLAGS) -o $@ $(SRC) -lm
+
+editor-test: src/editor.c src/lexer.c src/loader.c src/stdlib.c src/parser.c $(HDR)
+	$(CC) $(CFLAGS) -DTIBYAN_EDITOR_TEST -o $@ src/editor.c src/lexer.c src/loader.c src/stdlib.c src/parser.c -lm
+
+test: tibyan editor-test
+	./editor-test
+	sh tests/run_tests.sh ./tibyan
+
+install: tibyan man/tibyan.1
+	install -d $(BINDIR) $(MANDIR)
+	install -m 0755 tibyan $(BINDIR)/tibyan
+	install -m 0644 man/tibyan.1 $(MANDIR)/tibyan.1
+	@echo "ثُبّت tibyan $(VERSION) في $(BINDIR) وصفحة الدليل في $(MANDIR)"
+
+uninstall:
+	rm -f $(BINDIR)/tibyan $(MANDIR)/tibyan.1
+
+# حزمة إصدار: ثنائي لينكس x86-64 + مصدر + دليل + سكربت تثبيت + بصمات.
+# ثنائي ويندوز يُبنى إن وُجد zig أو mingw، وإلا يُعلَن غيابه صراحة.
+release: tibyan
+	sh tools/make_release.sh $(VERSION)
+
+clean:
+	rm -f tibyan editor-test
+
+.PHONY: all test install uninstall release clean
