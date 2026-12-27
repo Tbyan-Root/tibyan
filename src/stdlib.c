@@ -202,6 +202,15 @@ static const Builtin BUILTINS[] = {
     { NULL, NULL, NULL, TY_UNKNOWN, { TY_UNKNOWN }, 0 }
 };
 
+size_t tibyan_builtin_total(void) {
+    size_t n = 0;
+    while (BUILTINS[n].name) n++;
+    return n;
+}
+const Builtin *tibyan_builtin_index(size_t i) {
+    return i < tibyan_builtin_total() ? &BUILTINS[i] : NULL;
+}
+
 const Builtin *tibyan_find_builtin(Program *prog, const char *name) {
     for (int i = 0; BUILTINS[i].name; i++) {
         if (!tibyan_name_eq(BUILTINS[i].name, name)) continue;

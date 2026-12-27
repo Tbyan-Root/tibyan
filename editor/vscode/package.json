@@ -1,0 +1,92 @@
+{
+  "name": "tibyan",
+  "displayName": "تبيان",
+  "description": "دعم لغة تبيان في VS Code: تلوين عربي، وتشخيصات، وإكمال، ووثائق، وتنسيق عبر خادم tibyan lsp",
+  "version": "0.1.0",
+  "publisher": "tibyan",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "tibyan",
+    "تبيان",
+    "arabic",
+    "عربي"
+  ],
+  "activationEvents": [
+    "onLanguage:tibyan"
+  ],
+  "main": "./src/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "tibyan",
+        "aliases": [
+          "تبيان",
+          "Tibyan",
+          "tibyan"
+        ],
+        "extensions": [
+          ".tbn"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "tibyan",
+        "scopeName": "source.tibyan",
+        "path": "./syntaxes/tibyan.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "tibyan.restartServer",
+        "title": "تبيان: أعد تشغيل خادم اللغة"
+      }
+    ],
+    "configuration": {
+      "title": "تبيان",
+      "properties": {
+        "tibyan.executablePath": {
+          "type": "string",
+          "default": "tibyan",
+          "markdownDescription": "مسار مترجم تبيان. الافتراضي `tibyan` من `PATH`. يقبل مسارًا كاملًا، مثل `/usr/local/bin/tibyan` أو `C:\\\\tibyan\\\\tibyan.exe`."
+        },
+        "tibyan.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "تسجيل حوار JSON-RPC بين المحرر وخادم اللغة في نافذة المخرجات."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[tibyan]": {
+        "editor.tabSize": 4,
+        "editor.insertSpaces": true,
+        "editor.detectIndentation": false,
+        "editor.wordBasedSuggestions": "off",
+        "editor.autoIndent": "full"
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "scripts": {
+    "package": "npx @vscode/vsce package"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Tbyan-Root/tibyan"
+  }
+}

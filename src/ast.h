@@ -33,6 +33,7 @@ struct Expr {
     char *type_name; /* struct name when type == TY_STRUCT */
     const char *file;
     int line;
+    int col;            /* عمود بداية التعبير بوحدات UTF-16 (١)، للتشخيص */
     int64_t ival;
     double dval;
     bool bval;
@@ -53,6 +54,7 @@ struct Stmt {
     StmtKind kind;
     const char *file;
     int line;
+    int col;            /* عمود بداية العبارة بوحدات UTF-16 (١)، للتشخيص */
     char *name;         /* variable name */
     Type decl_type;
     char *decl_type_name;
@@ -72,6 +74,7 @@ typedef struct {
     char *type_name;
     const char *file;
     int line;
+    int col;
 } Param;
 
 typedef struct StructDecl StructDecl;

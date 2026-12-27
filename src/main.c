@@ -3,6 +3,7 @@
 #include "codegen.h"
 #include "editor.h"
 #include "loader.h"
+#include "lsp.h"
 #include "typecheck.h"
 #include "tools.h"
 #include "version.h"
@@ -44,6 +45,7 @@ static void usage(void) {
     puts("  tibyan doc <مجلد> -o <مرجع.md>           مرجع من تعليقات ###");
     puts("  tibyan watch <ملف.tbn>                   إعادة بناء وتشغيل عند الحفظ");
     puts("  tibyan repl                              جلسة تفاعلية");
+    puts("  tibyan lsp                               خادم لغة JSON-RPC على stdio (للمحررات)");
     puts("  tibyan init [اسم]                        إنشاء بيان حزمة تبيان.حزمة");
     puts("  tibyan add <رابط-git> [وسم|التزام]       جلب اعتماد إلى مكتبات/ وتثبيت التزامه وترخيصه");
     puts("  tibyan update [اسم] [وسم|التزام]         إعادة حلّ اعتماد (أو الكل) وتحديث التثبيت");
@@ -405,6 +407,7 @@ int main(int argc, char **argv) {
         puts("تبيان " TIBYAN_VERSION);
         return 0;
     }
+    if (strcmp(argv[1], "lsp") == 0) return lsp_run();
     if (strcmp(argv[1], "fmt") == 0) return tool_fmt(argc - 2, argv + 2);
     if (strcmp(argv[1], "doc") == 0) return tool_doc(argc - 2, argv + 2);
     if (strcmp(argv[1], "watch") == 0)
@@ -522,7 +525,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (strcmp(argv[1], "build") != 0 && strcmp(argv[1], "run") != 0) {
-        fprintf(stderr, "خطأ: أمر غير معروف: %s\nالإصلاح: استخدم build أو run أو edit أو check أو bench أو fmt أو doc أو watch أو repl أو init أو add أو update أو remove أو list أو search أو vendor أو check-license\n", argv[1]);
+        fprintf(stderr, "خطأ: أمر غير معروف: %s\nالإصلاح: استخدم build أو run أو edit أو check أو bench أو fmt أو doc أو watch أو repl أو lsp أو init أو add أو update أو remove أو list أو search أو vendor أو check-license\n", argv[1]);
         usage();
         return 1;
     }

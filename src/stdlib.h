@@ -1,6 +1,7 @@
 #ifndef TIBYAN_STDLIB_H
 #define TIBYAN_STDLIB_H
 #include "ast.h"
+#include <stddef.h>
 
 /* Built-in standard-library function (implemented in the generated C runtime). */
 typedef struct {
@@ -13,6 +14,9 @@ typedef struct {
 } Builtin;
 
 bool tibyan_is_stdlib(const char *name);
+/* جدول الدوال القياسية كاملًا، لخادم اللغة (إكمال ووثائق) */
+size_t tibyan_builtin_total(void);
+const Builtin *tibyan_builtin_index(size_t i);
 const Builtin *tibyan_find_builtin(Program *prog, const char *name);
 /* اسم الوحدة التي فيها دالة قياسية بهذا الاسم، أو NULL لو الاسم غير قياسي.
    تُستعمل في رسالة «دالة غير معرّفة» لتقول الوحدة المطلوبة بدل تخمين السبب. */
