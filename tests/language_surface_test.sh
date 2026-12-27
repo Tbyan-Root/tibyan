@@ -6,6 +6,8 @@
 set -u
 TIBYAN="${1:-./tibyan}"
 REPO="$(cd "$(dirname "$TIBYAN")" && pwd)"
+# مسار مطلق: بعض الاختبارات تغيّر المجلد الحالي
+TIBYAN_ABS="$REPO/$(basename "$TIBYAN")"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 PASS=0; FAIL=0
@@ -587,6 +589,40 @@ if [ -f "$REPO/install.sh" ]; then
         pass "install.sh works from its own path outside the tree"
     else
         fail "install.sh works from its own path outside the tree" ""
+    fi
+fi
+
+echo "== أدوات سطر الأوامر =="
+printf '%s\n' 'اطبع ٤٢' > "$TMP/عد.tbn"
+n=$("$TIBYAN" bench "$TMP/عد.tbn" ٣ 2>/dev/null | grep -c '٤٢')
+if [ "$n" = "3" ]; then pass "bench accepts arabic digit count"; else
+    fail "bench accepts arabic digit count" "(ran $n times)"
+fi
+n=$("$TIBYAN" bench "$TMP/عد.tbn" 3 2>/dev/null | grep -c '٤٢')
+if [ "$n" = "3" ]; then pass "bench accepts western digit count"; else
+    fail "bench accepts western digit count" "(ran $n times)"
+fi
+if "$TIBYAN" check "$TMP/عد.tbn" >/dev/null 2>&1 && "$TIBYAN" fmt "$TMP/عد.tbn" --check >/dev/null 2>&1; then
+    pass "check and fmt agree on canonical source"
+else
+    fail "check and fmt agree on canonical source" ""
+fi
+
+echo "== حزم المثال في examples/packages-src =="
+if [ -d "$REPO/examples/packages-src/حسابيات" ] && [ -d "$REPO/examples/packages-src/نصيات" ]; then
+    mkdir -p "$TMP/pk/مكتبات"
+    cp -r "$REPO/examples/packages-src/حسابيات" "$TMP/pk/مكتبات/"
+    cp -r "$REPO/examples/packages-src/نصيات" "$TMP/pk/مكتبات/"
+    cat > "$TMP/pk/u.tbn" <<'EOF'
+اجلب "حسابيات"
+اجلب "نصيات"
+اطبع(مربع(٧))
+اطبع(تحية("سارة"))
+EOF
+    out="$( cd "$TMP/pk" && "$TIBYAN_ABS" run u.tbn 2>"$TMP/err" )"
+    if [ "$out" = "٤٩
+أهلًا سارة" ]; then pass "example packages import and run"; else
+        fail "example packages import and run" "([$out])"; sed -n '1,3p' "$TMP/err"
     fi
 fi
 
