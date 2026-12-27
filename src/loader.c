@@ -19,6 +19,14 @@ char *read_entire_file(const char *path, const char *err_file, int err_line) {
         tibyan_error(err_file ? err_file : path, err_line, msg,
                      "تأكد من وجود الملف ومن صحة المسار");
     }
+    struct stat st;
+    if (fstat(fileno(f), &st) == 0 && S_ISDIR(st.st_mode)) {
+        fclose(f);
+        char msg[512];
+        snprintf(msg, sizeof msg, "المسار مجلد لا ملف مصدر: %s", path);
+        tibyan_error(err_file ? err_file : path, err_line, msg,
+                     "مرّر ملف .tbn، أو استخدم tibyan doc لمجلد كامل");
+    }
     size_t cap = 8192, n = 0;
     char *buf = tibyan_xmalloc(cap);
     for (;;) {
@@ -28,6 +36,17 @@ char *read_entire_file(const char *path, const char *err_file, int err_line) {
         if (r < 4096) break;
     }
     fclose(f);
+    /* بايت صفر داخل الملف يقطع بقية المصدر عند أول استخدام نصي، فيبدو
+       البرنامج ناقصًا وينجح بصمت. نرفضه برسالة بدل ذلك. */
+    const char *nul = memchr(buf, 0, n);
+    if (nul) {
+        char where[32];
+        tibyan_arabic_number((long long)(nul - buf + 1), where, sizeof where);
+        char msg[512];
+        snprintf(msg, sizeof msg, "الملف فيه بايت صفر (NUL) عند البايت %s", where);
+        tibyan_error(err_file ? err_file : path, err_line, msg,
+                     "الملف نصي UTF-8؛ احذف البايت الصفري أو حوّل الملف من ترميز آخر");
+    }
     buf[n] = 0;
     return buf;
 }

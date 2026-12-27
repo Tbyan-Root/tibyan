@@ -626,6 +626,67 @@ EOF
     fi
 fi
 
+echo "== حراسة الانفجار والمدخلات الغريبة =="
+python3 -c "print('اعرض ' + '+'.join(['1']*40000))" > "$TMP/حد٤٠.tbn"
+expect_rc "40000-term sum rejected cleanly" 1 "$TMP/حد٤٠.tbn"
+if grep -q "عملية متتالية" "$TMP/err"; then pass "40000-term sum explains itself"; else
+    fail "40000-term sum explains itself" "([$(sed -n 1p "$TMP/err")])"
+fi
+python3 -c "print('اعرض ' + '+'.join(['1']*100000))" > "$TMP/حد١٠٠.tbn"
+expect_rc "100000-term sum rejected cleanly" 1 "$TMP/حد١٠٠.tbn"
+python3 -c "print('اعرض ' + '+'.join(['1']*10000))" > "$TMP/حد١٠.tbn"
+expect_rc "10000-term sum still runs" 0 "$TMP/حد١٠.tbn"
+
+mkdir -p "$TMP/مجلد"
+expect_rc "run on a directory is an error" 1 "$TMP/مجلد"
+if grep -q "مجلد لا ملف" "$TMP/err"; then pass "directory error is clear"; else
+    fail "directory error is clear" "([$(sed -n 1p "$TMP/err")])"
+fi
+ln -sfn "$TMP/مجلد" "$TMP/رابط" 2>/dev/null
+expect_rc "run on a symlink to a directory is an error" 1 "$TMP/رابط"
+
+printf 'اعرض "أ"\000اعرض "ب"\n' > "$TMP/صفر.tbn"
+expect_rc "NUL byte in source is an error" 1 "$TMP/صفر.tbn"
+if grep -q "بايت صفر" "$TMP/err"; then pass "NUL error is clear"; else
+    fail "NUL error is clear" "([$(sed -n 1p "$TMP/err")])"
+fi
+
+printf "%s\n" "اعرض 'مرحبا'" > "$TMP/مفرد.tbn"
+out="$("$TIBYAN" run "$TMP/مفرد.tbn" 2>&1)"; rc=$?
+if [ $rc -eq 0 ] && [ "$out" = "مرحبا" ]; then pass "single-quoted string runs"; else
+    fail "single-quoted string runs" "([$out])"
+fi
+if "$TIBYAN" fmt "$TMP/مفرد.tbn" --check >/dev/null 2>&1; then
+    pass "fmt accepts single-quoted string"
+else
+    fail "fmt accepts single-quoted string" ""
+fi
+"$TIBYAN" fmt "$TMP/مفرد.tbn" >/dev/null 2>&1
+if [ "$(cat "$TMP/مفرد.tbn")" = "اعرض 'مرحبا'" ] && "$TIBYAN" fmt "$TMP/مفرد.tbn" --check >/dev/null 2>&1; then
+    pass "fmt keeps single quotes idempotent"
+else
+    fail "fmt keeps single quotes idempotent" "([$(cat "$TMP/مفرد.tbn")])"
+fi
+
+expect_err "shift by 64 is a runtime error" 'اطبع(١ << ٦٤)' "خارج النطاق"
+expect_err "negative shift is a runtime error" 'اطبع(١ << -١)' "خارج النطاق"
+expect_ok "shift in range still works" "٨" 'اطبع(١ << ٣)'
+
+# فشل مترجم C يعرض سببه، وغيابه يقال صراحةً
+printf '%s\n' 'اطبع ١' > "$TMP/بناء٢.tbn"
+TIBYAN_CC="cc -Wl,--no-such-flag-xyz" "$TIBYAN" build "$TMP/بناء٢.tbn" -o "$TMP/بناء٢" >/dev/null 2>"$TMP/err"
+if grep -q "ما قاله مترجم C" "$TMP/err" && grep -q "unrecognized option" "$TMP/err"; then
+    pass "compiler failure shows its own stderr"
+else
+    fail "compiler failure shows its own stderr" "([$(head -2 "$TMP/err" | tail -1)])"
+fi
+TIBYAN_CC="مترجم-غير-موجود" "$TIBYAN" build "$TMP/بناء٢.tbn" -o "$TMP/بناء٢" >/dev/null 2>"$TMP/err"
+if grep -q "مترجم C غير موجود" "$TMP/err"; then
+    pass "missing compiler is named as missing"
+else
+    fail "missing compiler is named as missing" "([$(sed -n 1p "$TMP/err")])"
+fi
+
 echo "---"
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]

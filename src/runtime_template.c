@@ -768,11 +768,15 @@ static TBN_UNUSED int64_t tbn_div_i(int64_t a, int64_t b) {
     return a / b;
 }
 static TBN_UNUSED int64_t tbn_shl_i(int64_t a, int64_t b) {
-    if (b < 0 || b >= 64) return 0;
+    if (b < 0 || b >= 64)
+        tbn_runtime_error("إزاحة بعدد بتات خارج النطاق",
+                          "عدد البتات في << و>> من ٠ إلى ٦٣");
     return (int64_t)((uint64_t)a << (unsigned)b);
 }
 static TBN_UNUSED int64_t tbn_shr_i(int64_t a, int64_t b) {
-    if (b < 0 || b >= 64) return a < 0 ? -1 : 0;
+    if (b < 0 || b >= 64)
+        tbn_runtime_error("إزاحة بعدد بتات خارج النطاق",
+                          "عدد البتات في << و>> من ٠ إلى ٦٣");
     return a >> b;
 }
 static TBN_UNUSED double tbn_div_d(double a, double b) {
