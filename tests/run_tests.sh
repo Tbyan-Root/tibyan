@@ -193,6 +193,11 @@ expect_ok "http server answers a request" "HTTP/1.1 200 OK" 'استورد "خا�
 أغلق(اتصال)
 أغلق_مقبس(عميل)
 أغلق_مقبس(خ)'
+expect_ok "string interpolation and escaped braces" "الطالبة سارة عمرها ٢٢ سنة
+مفتاح {س} حرفي" 'متغير الاسم: نص = "سارة"
+متغير العمر: صحيح = ٢٢
+اطبع("الطالبة {الاسم} عمرها {العمر} سنة")
+اطبع("مفتاح {{س}} حرفي")'
 expect_ok "graphics writes a real png" "صح
 صح" 'استورد "رسوميات"
 استورد "ملفات"
