@@ -8,7 +8,7 @@
 static const char *LIBS[] = {
     "نظام", "ملفات", "نصوص", "مجموعات", "شبكة", "بيانات", "تشفير", "وقت", "حساب",
     "رياضيات", "رسوميات", "واجهات", "ويب", "خادم", "مقبس_ويب", "تخزين", "قاعدة", "خيوط", "بي_دي_إف", "تعرف_النص",
-    "متعدد_الأجزاء", "توجيه", "كوكيز", "جلسات", "ملفات_ثابتة", NULL
+    "متعدد_الأجزاء", "توجيه", "كوكيز", "جلسات", "ملفات_ثابتة", "اختبار", NULL
 };
 
 bool tibyan_is_stdlib(const char *name) {
@@ -26,6 +26,11 @@ static const Builtin BUILTINS[] = {
     /* دائمًا متاحة */
     B0(NULL, "ذاكرة_حية", "tbn_live_objects", TY_INT),
     B0(NULL, "اقرأ", "tbn_read_line", TY_STRING),
+    /* موضع النداء ونوع القيمة: يحتاجهما إطار الاختبار ليقول من أين فشل
+       التوقّع وما نوع القيمة التي وصلت */
+    B0(NULL, "سطر_النداء", "tbn_caller_line", TY_INT),
+    B0(NULL, "ملف_النداء", "tbn_caller_file", TY_STRING),
+    B(NULL, "نوع_القيمة", "tbn_value_type_name", TY_STRING, TY_ANY),
     B(NULL, "تأكد", "tbn_assert", TY_VOID, TY_BOOL, TY_STRING),
     B(NULL, "تحويل_نص", "tbn_value_to_str", TY_STRING, TY_ANY),
     B(NULL, "حد_عمق_النداء", "tbn_set_max_call_depth", TY_INT, TY_INT),
@@ -155,6 +160,7 @@ static const Builtin BUILTINS[] = {
     B("تشفير", "فك_قاعدة64", "tbn_base64_decode", TY_STRING, TY_STRING),
     /* وقت */
     B0("وقت", "الآن", "tbn_time_now", TY_INT),
+    B0("وقت", "الآن_مللي", "tbn_now_ms", TY_INT),
     B0("وقت", "وقت_نص", "tbn_time_text", TY_STRING),
     B("وقت", "نوم_وقت", "tbn_sleep_ms", TY_VOID, TY_INT),
     /* حساب */

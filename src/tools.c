@@ -2385,3 +2385,155 @@ int tool_pkg(const char *cmd, int argc, char **argv, const char *self_exe) {
     }
     return pkg_error("أمر حزم غير معروف", "راجع tibyan --help");
 }
+
+/* ---------- tibyan test: اكتشاف ملفات الاختبار وتشغيلها ---------- */
+/* الإطار نفسه مكتبة قياسية مكتوبة بتبيان (اختبار.tbn)، وهذا الأمر لا
+   يعرف شيئًا عن التوقّعات: يجد الملفات، يشغّل كل واحد في عملية مستقلة،
+   ويجمع أكواد الخروج في ملخص واحد. ملف الاختبار يطبع تقريره بنفسه
+   ويخرج بـ٠ أو ١، فالكود هنا هو ما يجعل `make test` يحمرّ عند الفشل. */
+
+static const char TEST_SUFFIX[] = ".اختبار.tbn";
+
+static bool test_has_suffix(const char *s) {
+    size_t n = strlen(s), k = sizeof TEST_SUFFIX - 1;
+    return n >= k && strcmp(s + n - k, TEST_SUFFIX) == 0;
+}
+
+/* جمع ملفات الاختبار تحت مجلد، مع حدّ عمق يمنع الدوران في شجرة غريبة */
+static void collect_test_files(const char *dir, StrList *out, int depth) {
+    if (depth > 8) return;
+#ifndef _WIN32
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        char path[2048];
+        int w = snprintf(path, sizeof path, "%s/%s", dir, ent->d_name);
+        if (w < 0 || (size_t)w >= sizeof path) continue;
+        struct stat st;
+        if (stat(path, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) collect_test_files(path, out, depth + 1);
+        else if (test_has_suffix(path)) sl_push(out, tibyan_xstrdup(path));
+    }
+    closedir(d);
+#else
+    char pattern[2048];
+    snprintf(pattern, sizeof pattern, "%s\\*", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.cFileName[0] == '.') continue;
+        char path[2048];
+        int w = snprintf(path, sizeof path, "%s/%s", dir, fd.cFileName);
+        if (w < 0 || (size_t)w >= sizeof path) continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            collect_test_files(path, out, depth + 1);
+        else if (test_has_suffix(path)) sl_push(out, tibyan_xstrdup(path));
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#endif
+}
+
+/* زمن رتيب بالمللي ثانية: قياس مدة التشغيل لا يتأثر بضبط ساعة النظام */
+static int64_t test_now_ms(void) {
+#ifdef _WIN32
+    return (int64_t)GetTickCount64();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+#endif
+}
+
+int tool_test(int argc, char **argv, const char *self_exe) {
+    const char *path = NULL;
+    bool list_only = false, verbose = false;
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--list") == 0) { list_only = true; continue; }
+        if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--verbose") == 0) {
+            verbose = true; continue;
+        }
+        if (argv[i][0] == '-' && argv[i][1]) {
+            fprintf(stderr,
+                    "خطأ: خيار غير معروف: %s\nالإصلاح: tibyan test [مجلد] [--list] [--verbose]\n",
+                    argv[i]);
+            return 1;
+        }
+        if (path) {
+            fprintf(stderr,
+                    "خطأ: مساران في الأمر: «%s» و«%s»\nالإصلاح: مرّر مجلدًا واحدًا أو ملف اختبار واحدًا\n",
+                    path, argv[i]);
+            return 1;
+        }
+        path = argv[i];
+    }
+    if (!path) path = ".";
+
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        fprintf(stderr,
+                "خطأ: لا يوجد مسار «%s»\nالإصلاح: مرّر مجلد المشروع، أو اترك الأمر بلا مسار لفحص المجلد الحالي\n",
+                path);
+        return 1;
+    }
+    StrList files = {0};
+    if (S_ISDIR(st.st_mode)) collect_test_files(path, &files, 0);
+    else sl_push(&files, tibyan_xstrdup(path));
+    if (files.n == 0) {
+        fprintf(stderr,
+                "لم أجد ملفات اختبار في «%s»\nالإصلاح: سمّ ملف الاختبار باسم ينتهي بـ %s، مثل tests/حساب%s\n",
+                path, TEST_SUFFIX, TEST_SUFFIX);
+        return 1;
+    }
+    qsort(files.items, files.n, sizeof(char *), cmp_str);
+
+    if (list_only) {
+        for (size_t i = 0; i < files.n; i++) puts(files.items[i]);
+        return 0;
+    }
+
+    StrList bad = {0};
+    size_t passed = 0, failed = 0;
+    int64_t total_ms = 0;
+    for (size_t i = 0; i < files.n; i++) {
+        printf("▶ %s\n", files.items[i]);
+        if (verbose) printf("   تشغيل: %s run %s\n", self_exe, files.items[i]);
+        fflush(stdout); /* لا يتكرر المخزن المؤقت في العملية الابنة */
+        char *ra[] = {(char *)self_exe, "run", files.items[i], NULL};
+        int64_t t0 = test_now_ms();
+        int rc = pkg_run(ra, NULL);
+        int64_t dt = test_now_ms() - t0;
+        if (dt < 0) dt = 0;
+        total_ms += dt;
+        char dts[64], rcs[64];
+        tibyan_arabic_number((long long)dt, dts, sizeof dts);
+        tibyan_arabic_number((long long)rc, rcs, sizeof rcs);
+        if (rc == 0) {
+            passed++;
+            printf("  ✔ نجح (%s مللي ثانية)\n\n", dts);
+        } else {
+            failed++;
+            sl_push(&bad, tibyan_xstrdup(files.items[i]));
+            printf("  ✘ فشل (كود الخروج %s)\n\n", rcs);
+        }
+        fflush(stdout);
+    }
+
+    char nf[64], np[64], nq[64], nt[64];
+    tibyan_arabic_number((long long)files.n, nf, sizeof nf);
+    tibyan_arabic_number((long long)passed, np, sizeof np);
+    tibyan_arabic_number((long long)failed, nq, sizeof nq);
+    tibyan_arabic_number((long long)total_ms, nt, sizeof nt);
+    puts("── tibyan test ──");
+    printf("الملفات: %s (ناجحة %s، فاشلة %s) | الزمن: %s مللي ثانية\n",
+           nf, np, nq, nt);
+    if (failed == 0) {
+        puts("✔ كل ملفات الاختبار نجحت");
+        return 0;
+    }
+    puts("✘ ملفات فاشلة:");
+    for (size_t i = 0; i < bad.n; i++) printf("   - %s\n", bad.items[i]);
+    return 1;
+}
