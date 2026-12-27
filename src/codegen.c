@@ -1288,11 +1288,13 @@ static void gen_stmts(Stmt *s, Type ret) {
 #include "runtime_threads_text.h"
 #include "runtime_pdf_text.h"
 #include "runtime_ocr_text.h"
+#include "runtime_tls_text.h"
 
 bool tbn_needs_sqlite = false;
 bool tbn_needs_threads = false;
 bool tbn_needs_zlib = false;
 bool tbn_needs_tesseract = false;
+bool tbn_needs_ssl = false;
 
 static void gen_func_signature(Func *f, bool proto) {
     char *m = mangle_fn(f->name);
@@ -1391,6 +1393,15 @@ void codegen_program(Program *prog, FILE *out) {
         if (tibyan_name_eq(prog->libs[li], "قاعدة")) tbn_needs_sqlite = true;
     if (tbn_needs_sqlite) {
         fputs(RUNTIME_SQLITE, out);
+        fputc('\n', out);
+    }
+    /* شبكة: عميل HTTP كامل وخادم TLS. نضيف وحدته لمن استوردها فقط، فلا
+       يدفع برنامج لا يعرف الشبكة ثمن ربط OpenSSL */
+    tbn_needs_ssl = false;
+    for (size_t li = 0; li < prog->nlibs; li++)
+        if (tibyan_name_eq(prog->libs[li], "شبكة")) tbn_needs_ssl = true;
+    if (tbn_needs_ssl) {
+        fputs(RUNTIME_TLS, out);
         fputc('\n', out);
     }
     /* خيوط: نضيف واجهة pthreads فقط لمن استوردها */

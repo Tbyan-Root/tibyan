@@ -1918,6 +1918,26 @@ typedef socklen_t tbn_socklen;
 typedef struct { int64_t fd; char *buf; size_t len, pos; } TbnSockLine;
 static TbnSockLine tbn_sock_lines[TBN_SOCK_LINES];
 
+/* نقل بديل: وحدة TLS تسجّل مقابضها هنا، فتمرّ قراءة المقبس وكتابته وغلقُه
+   على SSL بلا أن يعرف قلب اللغة شيئًا عن OpenSSL. المقبس العادي يمرّ كما
+   هو، فالدوال نفسها تخدم http وhttps. */
+typedef struct {
+    bool (*owns)(int64_t h);
+    int64_t (*read)(int64_t h, char *buf, size_t n);
+    int64_t (*write)(int64_t h, const char *buf, size_t n);
+    void (*finish)(int64_t h);
+} TbnTransport;
+static TbnTransport *tbn_transport = NULL;
+
+static TBN_UNUSED int64_t tbn_sock_read_raw(int64_t fd, char *buf, size_t n) {
+    if (tbn_transport && tbn_transport->owns(fd)) return tbn_transport->read(fd, buf, n);
+    return (int64_t)recv((int)fd, buf, n, 0);
+}
+static TBN_UNUSED int64_t tbn_sock_write_raw(int64_t fd, const char *buf, size_t n) {
+    if (tbn_transport && tbn_transport->owns(fd)) return tbn_transport->write(fd, buf, n);
+    return (int64_t)send((int)fd, buf, n, 0);
+}
+
 static TbnSockLine *tbn_sock_slot(int64_t fd) {
     for (int i = 0; i < TBN_SOCK_LINES; i++)
         if (tbn_sock_lines[i].fd == fd) return &tbn_sock_lines[i];
@@ -1974,6 +1994,8 @@ static TBN_UNUSED TbnList *tbn_sock_poll(TbnList *fds, int64_t timeout_ms) {
 
 static TBN_UNUSED void tbn_sock_close(int64_t fd) {
     if (fd <= 0) return;
+    /* اتصال TLS: نحرّر SSL قبل إغلاق المقبس نفسه */
+    if (tbn_transport && tbn_transport->owns(fd)) tbn_transport->finish(fd);
     for (int i = 0; i < TBN_SOCK_LINES; i++)
         if (tbn_sock_lines[i].fd == fd) {
             free(tbn_sock_lines[i].buf);
@@ -2079,13 +2101,13 @@ static TBN_UNUSED bool tbn_sock_send(int64_t fd, TbnString *s) {
     const char *p = s->data;
     size_t n = s->len;
     while (n > 0) {
-        int w = (int)send((int)fd, p, n, 0);
+        int64_t w = tbn_sock_write_raw(fd, p, n);
         if (w <= 0) return false;
-        p += w;
+        p += (size_t)w;
         n -= (size_t)w;
     }
     char nl = '\n';
-    return send((int)fd, &nl, 1, 0) == 1;
+    return tbn_sock_write_raw(fd, &nl, 1) == 1;
 }
 
 /* يرسل نصًا كما هو بلا إضافة سطر جديد، لأجسام HTTP */
@@ -2093,9 +2115,9 @@ static TBN_UNUSED bool tbn_sock_send_raw(int64_t fd, TbnString *s) {
     const char *p = s->data;
     size_t n = s->len;
     while (n > 0) {
-        int w = (int)send((int)fd, p, n, 0);
+        int64_t w = tbn_sock_write_raw(fd, p, n);
         if (w <= 0) return false;
-        p += w;
+        p += (size_t)w;
         n -= (size_t)w;
     }
     return true;
@@ -2115,7 +2137,7 @@ static TBN_UNUSED TbnString *tbn_sock_recv_n(int64_t fd, int64_t want) {
         s->pos += take;
     }
     while (got < need) {
-        int r = (int)recv((int)fd, buf + got, need - got, 0);
+        int64_t r = tbn_sock_read_raw(fd, buf + got, need - got);
         if (r <= 0) break;
         got += (size_t)r;
     }
@@ -2143,7 +2165,7 @@ static TBN_UNUSED TbnString *tbn_sock_recv(int64_t fd) {
         size_t cap = s->len + 4096;
         if (s->buf) s->buf = (char *)tbn_xrealloc(s->buf, cap + 1);
         else s->buf = (char *)tbn_xmalloc(cap + 1);
-        int r = (int)recv((int)fd, s->buf + s->len, 4096, 0);
+        int64_t r = tbn_sock_read_raw(fd, s->buf + s->len, 4096);
         if (r <= 0) {
             size_t m = s->len - s->pos;
             TbnString *out = tbn_str_new_len(s->buf + s->pos, m);
@@ -2153,89 +2175,6 @@ static TBN_UNUSED TbnString *tbn_sock_recv(int64_t fd) {
         }
         s->len += (size_t)r;
     }
-}
-
-static TBN_UNUSED TbnString *tbn_net_get(TbnString *url) {
-    const char *u = url->data;
-    if (strncmp(u, "http://", 7) != 0)
-        tbn_runtime_error("الشبكة تدعم http فقط حاليًا", "استخدم رابط http:// لا https:// حاليًا");
-    u += 7;
-    const char *slash = strchr(u, '/');
-    const char *path = slash ? slash : "/";
-    size_t hostlen = slash ? (size_t)(slash - u) : strlen(u);
-    char hostport[512];
-    if (hostlen >= sizeof hostport) tbn_runtime_error("رابط طويل جدًا", "قصّر الرابط");
-    memcpy(hostport, u, hostlen); hostport[hostlen] = 0;
-    char *colon = strrchr(hostport, ':');
-    const char *port = "80";
-    if (colon) { *colon = 0; port = colon + 1; }
-#ifdef _WIN32
-    WSADATA wsa;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
-        tbn_runtime_error("تعذر بدء الشبكة", "تأكد من اتصال الشبكة ثم حاول مرة أخرى");
-#endif
-    struct addrinfo hints, *res = NULL;
-    memset(&hints, 0, sizeof hints);
-    hints.ai_socktype = SOCK_STREAM;
-    hints.ai_family = AF_UNSPEC;
-    if (getaddrinfo(hostport, port, &hints, &res) != 0)
-        tbn_runtime_error("تعذر حل اسم المضيف", "تأكد من اسم المضيف ومن اتصال الشبكة");
-#ifdef _WIN32
-    SOCKET sock = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (sock == INVALID_SOCKET || connect(sock, res->ai_addr, (int)res->ai_addrlen) != 0)
-        tbn_runtime_error("تعذر الاتصال بالمضيف", "تأكد أن المضيف يعمل وأن المنفذ مفتوح");
-#else
-    int sock = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (sock < 0 || connect(sock, res->ai_addr, res->ai_addrlen) != 0)
-        tbn_runtime_error("تعذر الاتصال بالمضيف", "تأكد أن المضيف يعمل وأن المنفذ مفتوح");
-#endif
-    freeaddrinfo(res);
-    char req[2048];
-    int reqlen = snprintf(req, sizeof req,
-        "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nUser-Agent: Tibyan\r\n\r\n",
-        path, hostport);
-    send(sock, req, reqlen, 0);
-    size_t cap = 16384, n = 0;
-    char *buf = (char *)tbn_xmalloc(cap);
-    for (;;) {
-        if (n + 4097 > cap) { cap *= 2; buf = (char *)tbn_xrealloc(buf, cap); }
-        int r = (int)recv(sock, buf + n, 4096, 0);
-        if (r <= 0) break;
-        n += (size_t)r;
-    }
-#ifdef _WIN32
-    closesocket(sock);
-    WSACleanup();
-#else
-    close(sock);
-#endif
-    buf[n] = 0;
-    char *body = strstr(buf, "\r\n\r\n");
-    body = body ? body + 4 : buf;
-    /* فك ترميز chunked إن وجد */
-    if (strstr(buf, "chunked") && body != buf) {
-        size_t outcap = strlen(body) + 1, outn = 0;
-        char *out = (char *)tbn_xmalloc(outcap);
-        const char *p = body;
-        for (;;) {
-            char *end = NULL;
-            long chunk = strtol(p, &end, 16);
-            if (end == p || chunk <= 0) break;
-            p = strstr(end, "\r\n");
-            if (!p) break;
-            p += 2;
-            if (outn + (size_t)chunk + 1 > outcap) break;
-            memcpy(out + outn, p, (size_t)chunk);
-            outn += (size_t)chunk;
-            p += chunk + 2;
-        }
-        TbnString *r = tbn_str_new_len(out, outn);
-        free(out); free(buf);
-        return r;
-    }
-    TbnString *r = tbn_str_new(body);
-    free(buf);
-    return r;
 }
 
 /* ---------- رسوميات: لوحة PPM ---------- */

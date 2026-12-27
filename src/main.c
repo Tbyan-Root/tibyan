@@ -329,6 +329,20 @@ static int compile_tbn(const char *input, const char *output,
         tess_flag = n;
         argv[n++] = windows ? "-ltesseract" : "-ltesseract";
     }
+    /* شبكة: TLS عبر OpenSSL الجاهزة في النظام، وفك gzip عبر zlib. لا حزمة
+       تطوير، فنربط الاسم الكامل للمكتبة المشتركة، ثم رابط التطوير، ثم soname
+       أقدم. وإن لم يوجد شيء منهما نبني بلا TLS وبلا gzip: يبقى http يعمل،
+       ويعطي https خطأً عربيًا يشرح التثبيت بدل رسالة مترجم غامضة. */
+    int ssl_flag = -1, ssl_z_flag = -1;
+    if (tbn_needs_ssl && !windows) {
+        ssl_flag = n;
+        argv[n++] = "-l:libssl.so.3";
+        argv[n++] = "-l:libcrypto.so.3";
+        if (!tbn_needs_zlib) {
+            ssl_z_flag = n;
+            argv[n++] = "-lz";
+        }
+    }
     argv[n] = NULL;
     int rc = run_cc_quiet(argv);
     if (rc != 0 && sqlite_flag >= 0 && !windows) {
@@ -342,6 +356,23 @@ static int compile_tbn(const char *input, const char *output,
             argv[tess_flag] = "-l:libtesseract.so.4";
             rc = run_cc_quiet(argv);
         }
+    }
+    if (rc != 0 && ssl_flag >= 0) {
+        /* توزيعة فيها رابط التطوير -lssl بدل الاسم الكامل */
+        argv[ssl_flag] = "-lssl";
+        argv[ssl_flag + 1] = "-lcrypto";
+        rc = run_cc_quiet(argv);
+    }
+    if (rc != 0 && ssl_flag >= 0) {
+        argv[ssl_flag] = "-l:libssl.so.1.1";
+        argv[ssl_flag + 1] = "-l:libcrypto.so.1.1";
+        rc = run_cc_quiet(argv);
+    }
+    if (rc != 0 && ssl_flag >= 0) {
+        /* بلا OpenSSL: نبني بلا TLS، وhttps يشرح السبب وقت التشغيل */
+        argv[ssl_flag] = "-DTBN_NO_TLS";
+        if (ssl_z_flag >= 0) argv[ssl_z_flag] = "-DTBN_NO_ZLIB";
+        rc = run_cc_quiet(argv);
     }
     if (!keep_c) remove(cpath);
     tibyan_arena_end(); /* تحرير كل ذاكرة الترجمة */

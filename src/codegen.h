@@ -11,6 +11,8 @@ extern bool tbn_needs_threads;
 extern bool tbn_needs_zlib;
 /* هل يحتاج البرنامج ربط libtesseract؟ */
 extern bool tbn_needs_tesseract;
+/* هل يحتاج البرنامج ربط OpenSSL؟ (مكتبة شبكة: https وخادم TLS) */
+extern bool tbn_needs_ssl;
 void codegen_program(Program *prog, FILE *out);
 char *mangle_name(const char *name);
 #endif
