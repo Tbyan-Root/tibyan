@@ -257,6 +257,158 @@ expect_ok "sqlite binds values and counts" "١" 'استورد "قاعدة"
 اطبع(طول_قائمة(نتيجة))
 أغلق_قاعدة(ق)'
 fi
+# ---- مكتبتان بأعلام ربط C معًا (قاعدة + تعرف_النص) ----
+# العلّة: محاولة ربط مكتبة كانت تكتب مكان علم مكتبة أخرى، فيفشل البناء
+# وتنسب الرسالة الفشل لمكتبة ليست السبب. الفحص هنا لا يعتمد على وجود
+# المكتبتين: نلتفّ حول المترجم بسكربت يسجّل الأعلام التي وصلته، فنرى تركيب
+# سطر الربط دائمًا، ونحاكي غياب كل مكتبة على حدة.
+REAL_CC="$(command -v cc || command -v gcc || command -v clang || true)"
+if [ -n "$REAL_CC" ]; then
+
+cat > "$TMP/both.tbn" <<'TBN'
+استورد "قاعدة"
+استورد "تعرف_النص"
+اطبع("جاهز")
+TBN
+
+# probe_lib <مصدر C> <أعلام> — هل تربط المكتبة على هذا الجهاز؟
+probe_lib() {
+    printf '%s\n' "$1" > "$TMP/probe.c"
+    shift
+    "$REAL_CC" "$TMP/probe.c" "$@" -o "$TMP/probe.bin" >/dev/null 2>&1
+}
+have_sqlite=0
+for f in "-l:libsqlite3.so.0" "-lsqlite3"; do
+    if probe_lib 'extern int sqlite3_libversion_number(void); int main(void){return sqlite3_libversion_number()>0?0:1;}' "$f"; then
+        have_sqlite=1; break
+    fi
+done
+have_tess=0
+for f in "-ltesseract" "-l:libtesseract.so.5" "-l:libtesseract.so.4"; do
+    if probe_lib 'extern void *TessBaseAPICreate(void); int main(void){return TessBaseAPICreate()!=0?0:1;}' "$f"; then
+        have_tess=1; break
+    fi
+done
+
+# سكربت مترجم يسجّل كل سطر ربط وصل إليه، ثم يمرّره إلى المترجم الحقيقي
+LOG="$TMP/cc-args.log"
+cat > "$TMP/cc-log.sh" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$LOG"
+exec "$REAL_CC" "\$@"
+EOF
+chmod +x "$TMP/cc-log.sh"
+: > "$LOG"
+TIBYAN_CC="$TMP/cc-log.sh" "$TIBYAN" build "$TMP/both.tbn" -o "$TMP/both" \
+    >"$TMP/both.out" 2>"$TMP/both.err"
+both_rc=$?
+
+# آخر سطر ربط للبرنامج نفسه (برامج التحقق لها ملفات أخرى)
+link_line="$(grep -F "$TMP/both.tibyan-tmp.c" "$LOG" | tail -1)"
+# بعد_source <نمط> — العلم موجود مرة واحدة وبعد وحدة البرنامج، لا قبلها
+flag_after_src() {
+    printf '%s\n' "$link_line" | awk -v pat="$1" -v src="both.tibyan-tmp.c" '
+        { after = 0; seen_after = 0; seen_before = 0; count = 0 }
+        {
+            for (i = 1; i <= NF; i++) {
+                if (index($i, src)) { after = 1; continue }
+                if (index($i, pat)) {
+                    count++
+                    if (after) seen_after = 1; else seen_before = 1
+                }
+            }
+        }
+        END { exit (count == 1 && seen_after && !seen_before) ? 0 : 1 }'
+}
+if [ -n "$link_line" ] && flag_after_src "sqlite"; then
+    PASS=$((PASS+1)); echo "ok - two libs: sqlite link flag once, after the program unit"
+else
+    FAIL=$((FAIL+1)); echo "FAIL - two libs: sqlite link flag once, after the program unit"; echo "  [$link_line]"
+fi
+if [ -n "$link_line" ] && flag_after_src "tesseract"; then
+    PASS=$((PASS+1)); echo "ok - two libs: tesseract link flag once, after the program unit"
+else
+    FAIL=$((FAIL+1)); echo "FAIL - two libs: tesseract link flag once, after the program unit"; echo "  [$link_line]"
+fi
+# لا علم مكرر في سطر الربط (تكرار يعني تجميعًا خاطئًا للأعلام)
+dup_flags="$(printf '%s\n' "$link_line" | tr ' ' '\n' | sort | uniq -d | tr '\n' ' ')"
+if [ -n "$link_line" ] && [ -z "$dup_flags" ]; then
+    PASS=$((PASS+1)); echo "ok - two libs: no duplicate link flag"
+else
+    FAIL=$((FAIL+1)); echo "FAIL - two libs: no duplicate link flag [$dup_flags]"
+fi
+
+# البناء ينجح لو المكتبتان موجودتان، وإلا فالرسالة تسمّي الناقصة وحدها
+if [ "$have_sqlite" = 1 ] && [ "$have_tess" = 1 ]; then
+    if [ $both_rc -eq 0 ] && [ "$("$TMP/both" 2>/dev/null)" = "جاهز" ]; then
+        PASS=$((PASS+1)); echo "ok - two libs: build and run"
+    else
+        FAIL=$((FAIL+1)); echo "FAIL - two libs: build and run (rc=$both_rc)"; cat "$TMP/both.err"
+    fi
+else
+    named=1
+    if [ "$have_sqlite" = 0 ]; then grep -q 'sqlite3' "$TMP/both.err" || named=0
+    else grep -q 'sqlite3' "$TMP/both.err" && named=0; fi
+    if [ "$have_tess" = 0 ]; then grep -q 'tesseract' "$TMP/both.err" || named=0
+    else grep -q 'tesseract' "$TMP/both.err" && named=0; fi
+    if [ $both_rc -ne 0 ] && [ "$named" = 1 ]; then
+        PASS=$((PASS+1)); echo "ok - two libs: missing library is the one named"
+    else
+        FAIL=$((FAIL+1)); echo "FAIL - two libs: missing library is the one named (rc=$both_rc)"; cat "$TMP/both.err"
+    fi
+fi
+
+# محاكاة غياب tesseract: المترجم يرفض علمها وحده، فتبقى sqlite سليمة.
+# هذا هو انحدار العلّة الأصلية: كانت الرسالة تتّهم tesseract دائمًا.
+cat > "$TMP/cc-no-tess.sh" <<EOF
+#!/bin/sh
+case " \$* " in
+  *"-ltesseract "*|*"libtesseract.so"*) echo "cannot find -ltesseract" >&2; exit 1;;
+esac
+exec "$REAL_CC" "\$@"
+EOF
+chmod +x "$TMP/cc-no-tess.sh"
+TIBYAN_CC="$TMP/cc-no-tess.sh" "$TIBYAN" build "$TMP/both.tbn" -o "$TMP/both-t" 2>"$TMP/be-t"
+tess_rc=$?
+want_sqlite=0; [ "$have_sqlite" = 0 ] && want_sqlite=1
+named=1
+[ $tess_rc -ne 0 ] || named=0
+grep -q 'tesseract' "$TMP/be-t" || named=0
+if [ "$want_sqlite" = 1 ]; then grep -q 'sqlite3' "$TMP/be-t" || named=0
+else grep -q 'sqlite3' "$TMP/be-t" && named=0; fi
+if [ "$named" = 1 ]; then
+    PASS=$((PASS+1)); echo "ok - two libs: missing tesseract blames tesseract only"
+else
+    FAIL=$((FAIL+1)); echo "FAIL - two libs: missing tesseract blames tesseract only (rc=$tess_rc)"; cat "$TMP/be-t"
+fi
+
+# محاكاة غياب sqlite: الرسالة تسمّي sqlite، ولا تتّهم tesseract الموجودة
+cat > "$TMP/cc-no-sqlite.sh" <<EOF
+#!/bin/sh
+case " \$* " in
+  *"libsqlite3.so"*|*"-lsqlite3 "*) echo "cannot find -l:libsqlite3.so.0" >&2; exit 1;;
+esac
+exec "$REAL_CC" "\$@"
+EOF
+chmod +x "$TMP/cc-no-sqlite.sh"
+TIBYAN_CC="$TMP/cc-no-sqlite.sh" "$TIBYAN" build "$TMP/both.tbn" -o "$TMP/both-s" 2>"$TMP/be-s"
+sqlite_rc=$?
+want_tess=0; [ "$have_tess" = 0 ] && want_tess=1
+named=1
+[ $sqlite_rc -ne 0 ] || named=0
+grep -q 'sqlite3' "$TMP/be-s" || named=0
+if [ "$want_tess" = 1 ]; then grep -q 'tesseract' "$TMP/be-s" || named=0
+else grep -q 'tesseract' "$TMP/be-s" && named=0; fi
+if [ "$named" = 1 ]; then
+    PASS=$((PASS+1)); echo "ok - two libs: missing sqlite blames sqlite only"
+else
+    FAIL=$((FAIL+1)); echo "FAIL - two libs: missing sqlite blames sqlite only (rc=$sqlite_rc)"; cat "$TMP/be-s"
+fi
+
+else
+    echo "skip - two libs link flags (no C compiler)"
+fi
+
 expect_ok "web library builds a page" "<button class='رئيسي'>اضغط</button>" 'استورد "ويب"
 اعرض زر("اضغط"، {"class": "رئيسي"})'
 expect_ok "tcp server and client" "مرحبا" 'استورد "شبكة"
