@@ -70,9 +70,13 @@ def pdf(objs):
 def stream(data, extra=b""):
     return b"<< /Length %d %s>>\nstream\n" % (len(data), extra) + data + b"\nendstream"
 
+ENCODERS = {b"LZWDecode": lzw, b"ASCII85Decode": a85, b"RunLengthDecode": rl}
+
 def simple(text, filt, extra=b"", font=b"/F1"):
     content = ("BT /F1 18 Tf 40 700 Td (%s) Tj ET" % text).encode()
-    body = stream(content, (b"/Filter /%s " % filt) + extra if filt else b"")
+    # البيانات تُرمَّز بالمرشح فعلًا: العينة بلا ترميز لا تختبر فكًّا
+    enc = ENCODERS[filt](content) if filt in ENCODERS else content
+    body = stream(enc, (b"/Filter /%s " % filt) + extra if filt else b"")
     return [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",

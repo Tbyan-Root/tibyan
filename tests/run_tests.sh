@@ -732,30 +732,36 @@ else
 fi
 
 
-# ٧) مرشحات الضغط الجديدة وعينات صغيرة تُولَّد ببايثون (تخطٍّ نظيف بلا بايثون)
+# ٧) المرشحات الجديدة والجداول والسطر المختلط: برنامج واحد لكل الحالات
+# (كل تشغيل لتبيان يستغرق ثواني، فنجمع الحالات في برنامج واحد)
 FIX="$TMP/fix"
 if command -v python3 >/dev/null 2>&1 && python3 tests/pdf_fixtures.py "$FIX" >/dev/null 2>&1; then
     out="$(pdf_run "استورد \"بي_دي_إف\"
-متغير م: صحيح = افتح_مستند(\"$FIX/rl.pdf\")
-اطبع(نص_الصفحة(م، ١))")"
-    if printf '%s' "$out" | grep -q "RunLength filter works"; then
-        PASS=$((PASS+1)); echo "ok - pdf: RunLength filter decodes"
-    else FAIL=$((FAIL+1)); echo "FAIL - pdf RunLength (out=[$out])"; cat "$TMP/perr"; fi
-
-    out="$(pdf_run "استورد \"بي_دي_إف\"
-متغير م: صحيح = افتح_مستند(\"$FIX/table.pdf\")
-اطبع(نص_الصفحة(م، ١))")"
-    lines="$(printf '%s\n' "$out" | grep -c 'cell')"
-    if [ "$lines" = "2" ] && printf '%s' "$out" | grep -q "Right cell"; then
-        PASS=$((PASS+1)); echo "ok - pdf: table cells are separated into lines"
-    else FAIL=$((FAIL+1)); echo "FAIL - pdf table cells (out=[$out])"; cat "$TMP/perr"; fi
-
-    out="$(pdf_run "استورد \"بي_دي_إف\"
-متغير م: صحيح = افتح_مستند(\"$FIX/mixed.pdf\")
-اطبع(نص_الصفحة(م، ١))")"
-    if printf '%s' "$out" | grep -q "مب"; then
-        PASS=$((PASS+1)); echo "ok - pdf: mixed Arabic line comes out in logical order"
-    else FAIL=$((FAIL+1)); echo "FAIL - pdf mixed line (out=[$out])"; cat "$TMP/perr"; fi
+دالة اقرأ(مسار: نص) نص:
+    متغير م: صحيح = افتح_مستند(مسار)
+    الراجع نص_الصفحة(م، ١)
+اطبع(\"LZW:\" + اقرأ(\"$FIX/lzw.pdf\"))
+اطبع(\"A85:\" + اقرأ(\"$FIX/a85.pdf\"))
+اطبع(\"RL:\" + اقرأ(\"$FIX/rl.pdf\"))
+متغير م٢: صحيح = افتح_مستند(\"$FIX/unk.pdf\")
+متغير ن٢: نص = نص_الصفحة(م٢، ١)
+اطبع(\"UNK:\" + خطأ_المستند(م٢))
+اطبع(\"TABLE:\" + اقرأ(\"$FIX/table.pdf\"))
+اطبع(\"MIXED:\" + اقرأ(\"$FIX/mixed.pdf\"))")"
+    check() { # check <name> <pattern>
+        if printf '%s\n' "$out" | grep -q "$2"; then
+            PASS=$((PASS+1)); echo "ok - pdf: $1"
+        else FAIL=$((FAIL+1)); echo "FAIL - pdf $1 (out=[$out])"; cat "$TMP/perr"; fi
+    }
+    check "LZW filter decodes" "^LZW:LZW filter works"
+    check "ASCII85 filter decodes" "^A85:ASCII85 filter works"
+    check "RunLength filter decodes" "^RL:RunLength filter works"
+    check "unknown filter names itself in a clear error" "^UNK:مرشح ضغط غير مدعوم في المستند: FooDecode"
+    check "table cells are separated into lines" "^TABLE:Right cell"
+    check "mixed Arabic line comes out in logical order" "^MIXED:مب"
+    if [ "$(printf '%s\n' "$out" | grep -c 'cell')" = "2" ]; then
+        PASS=$((PASS+1)); echo "ok - pdf: table row yields two lines"
+    else FAIL=$((FAIL+1)); echo "FAIL - pdf table two lines (out=[$out])"; fi
 else
     echo "skip - pdf filter/table fixtures (no python3)"
 fi
