@@ -76,7 +76,7 @@ static const Builtin BUILTINS[] = {
     B("مجموعات", "احذف_قاموس", "tbn_map_delete", TY_BOOL, TY_MAP, TY_STRING),
     /* شبكة */
     B("شبكة", "جلب_رابط", "tbn_net_get", TY_STRING, TY_STRING),
-    B("شبكة", "طلب_http", "tbn_net_fetch", TY_MAP, TY_STRING, TY_STRING, TY_MAP, TY_STRING, TY_INT, TY_BOOL),
+    B("شبكة", "شبكة_طلب", "tbn_net_fetch", TY_MAP, TY_STRING, TY_STRING, TY_MAP, TY_STRING, TY_INT, TY_BOOL),
     B("شبكة", "شبكة_ثقة_جذر", "tbn_net_trust", TY_VOID, TY_STRING),
     B("شبكة", "شبكة_ابدأ_مؤمّن", "tbn_tls_server_begin", TY_INT, TY_INT, TY_STRING, TY_STRING),
     B("شبكة", "شبكة_اقبل_مؤمّن", "tbn_tls_server_accept", TY_INT, TY_INT),

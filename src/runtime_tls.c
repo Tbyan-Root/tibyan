@@ -878,7 +878,7 @@ static TBN_UNUSED TbnString *tbn_net_get(TbnString *url) {
     return out;
 }
 
-/* طلب_http: الطريقة والرؤوس والجسم والمهلة والمتابعة، ورد كامل */
+/* شبكة_طلب: الطريقة والرؤوس والجسم والمهلة (بالمللي ثانية) والمتابعة، ورد كامل */
 static TBN_UNUSED TbnMap *tbn_net_fetch(TbnString *url, TbnString *method, TbnMap *headers,
                                         TbnString *body, int64_t timeout_ms, bool follow) {
     if (!url) tbn_null_error();

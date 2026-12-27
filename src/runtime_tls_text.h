@@ -880,7 +880,7 @@ static const char *RUNTIME_TLS =
 "    return out;\n"
 "}\n"
 "\n"
-"/* طلب_http: الطريقة والرؤوس والجسم والمهلة والمتابعة، ورد كامل */\n"
+"/* شبكة_طلب: الطريقة والرؤوس والجسم والمهلة (بالمللي ثانية) والمتابعة، ورد كامل */\n"
 "static TBN_UNUSED TbnMap *tbn_net_fetch(TbnString *url, TbnString *method, TbnMap *headers,\n"
 "                                        TbnString *body, int64_t timeout_ms, bool follow) {\n"
 "    if (!url) tbn_null_error();\n"
