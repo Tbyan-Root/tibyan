@@ -633,6 +633,104 @@ for ex in numbers runtime_safety doc_example; do
     else FAIL=$((FAIL+1)); echo "FAIL - example $ex"; cat "$TMP/err"; fi
 done
 
+
+# ---- بي_دي_إف: استخراج النص من PDF ----
+# العينات في tests/samples (أو TIBYAN_PDF_SAMPLES). غيابها يعني تخطيًا نظيفًا
+# لا فشلًا: المستودع لا يحمل ملفات PDF كبيرة.
+PDF_DIR="${TIBYAN_PDF_SAMPLES:-tests/samples}"
+
+pdf_run() { # pdf_run <source> -> يطبع مخرجات البرنامج
+    printf '%s\n' "$1" > "$TMP/p.tbn"
+    "$TIBYAN" run "$TMP/p.tbn" 2>"$TMP/perr"
+}
+
+# ١) ملف غير موجود: مقبض صفر ورسالة واضحة، بلا انهيار
+out="$(pdf_run 'استورد "بي_دي_إف"
+متغير م: صحيح = افتح_مستند("/tmp/لا-يوجد-هذا-الملف.pdf")
+اطبع(م)
+اطبع(خطأ_المستند(م))')"
+if [ "$(printf '%s\n' "$out" | head -1)" = "٠" ] && printf '%s' "$out" | grep -q "لا يمكن قراءة الملف"; then
+    PASS=$((PASS+1)); echo "ok - pdf: missing file gives 0 and a clear error"
+else FAIL=$((FAIL+1)); echo "FAIL - pdf missing file (out=[$out])"; cat "$TMP/perr"; fi
+
+# ٢) ملف ليس PDF: خطأ صريح لا نتيجة فارغة
+printf 'hello\n' > "$TMP/notpdf.pdf"
+out="$(pdf_run "استورد \"بي_دي_إف\"
+متغير م: صحيح = افتح_مستند(\"$TMP/notpdf.pdf\")
+اطبع(م)
+اطبع(خطأ_المستند(م))")"
+if [ "$(printf '%s\n' "$out" | head -1)" = "٠" ] && printf '%s' "$out" | grep -q "ليس PDF"; then
+    PASS=$((PASS+1)); echo "ok - pdf: non-PDF file is reported, not silently empty"
+else FAIL=$((FAIL+1)); echo "FAIL - pdf non-PDF (out=[$out])"; cat "$TMP/perr"; fi
+
+# ٣) عينة إنجليزية حقيقية: صفحة واحدة ونصها معروف
+if [ -f "$PDF_DIR/en.pdf" ]; then
+    out="$(pdf_run "استورد \"بي_دي_إف\"
+استورد \"نصوص\"
+متغير م: صحيح = افتح_مستند(\"$PDF_DIR/en.pdf\")
+اطبع(عدد_الصفحات(م))
+اطبع(نص_الصفحة(م، ١))")"
+    if printf '%s' "$out" | head -1 | grep -q "١" && printf '%s' "$out" | grep -q "Dummy PDF file"; then
+        PASS=$((PASS+1)); echo "ok - pdf: English sample extracts its text"
+    else FAIL=$((FAIL+1)); echo "FAIL - pdf English sample (out=[$out])"; cat "$TMP/perr"; fi
+else
+    echo "skip - pdf English sample absent ($PDF_DIR/en.pdf)"
+fi
+
+# ٤) عينة عربية حقيقية: عدد الصفحات، ونص عربي منطقي بلا محارف اتجاه
+if [ -f "$PDF_DIR/ar.pdf" ]; then
+    out="$(pdf_run "استورد \"بي_دي_إف\"
+استورد \"نصوص\"
+متغير م: صحيح = افتح_مستند(\"$PDF_DIR/ar.pdf\")
+اطبع(عدد_الصفحات(م))
+متغير ن: نص = نص_الصفحة(م، ١)
+اطبع(يحتوي_نص(ن، \"مصر\"))
+اطبع(يحتوي_نص(ن، \"جمهورية\"))")"
+    if printf '%s' "$out" | grep -qx "٤٥" && printf '%s' "$out" | grep -qx "صح"; then
+        PASS=$((PASS+1)); echo "ok - pdf: Arabic sample gives 45 pages and Arabic text"
+    else FAIL=$((FAIL+1)); echo "FAIL - pdf Arabic sample (out=[$out])"; cat "$TMP/perr"; fi
+    if printf '%s' "$out" | grep -q "‏\|‎\|‪\|‬"; then
+        FAIL=$((FAIL+1)); echo "FAIL - pdf: output carries bidi control characters"
+    else
+        PASS=$((PASS+1)); echo "ok - pdf: no bidi control characters in output"
+    fi
+else
+    echo "skip - pdf Arabic sample absent ($PDF_DIR/ar.pdf)"
+fi
+
+# ٥) مستند ممسوح (صور بلا طبقة نص): يقولها صريحًا لا نصًا فارغًا
+if [ -f "$PDF_DIR/scan.pdf" ]; then
+    out="$(pdf_run "استورد \"بي_دي_إف\"
+استورد \"نصوص\"
+متغير م: صحيح = افتح_مستند(\"$PDF_DIR/scan.pdf\")
+اطبع(حالة_النص(م))
+اطبع(خطأ_المستند(م))")"
+    if printf '%s' "$out" | head -1 | grep -q "ممسوح" && printf '%s' "$out" | grep -q "OCR"; then
+        PASS=$((PASS+1)); echo "ok - pdf: scanned document is reported as needing OCR"
+    else FAIL=$((FAIL+1)); echo "FAIL - pdf scanned detection (out=[$out])"; cat "$TMP/perr"; fi
+else
+    echo "skip - pdf scanned sample absent ($PDF_DIR/scan.pdf)"
+fi
+
+# ٦) التصدير: txt و jsonl و md يُكتبون فعلًا وبعدد الصفحات الصحيح
+if [ -f "$PDF_DIR/en.pdf" ]; then
+    out="$(pdf_run "استورد \"بي_دي_إف\"
+استورد \"نصوص\"
+استورد \"ملفات\"
+متغير م: صحيح = افتح_مستند(\"$PDF_DIR/en.pdf\")
+اطبع(احفظ_نص(م، \"$TMP/o.txt\"، \"txt\"))
+اطبع(احفظ_نص(م، \"$TMP/o.jsonl\"، \"jsonl\"))
+اطبع(احفظ_نص(م، \"$TMP/o.md\"، \"md\"))")"
+    if [ "$(printf '%s\n' "$out" | tr '\n' ' ')" = "صح صح صح " ] \
+       && grep -q "Dummy PDF file" "$TMP/o.txt" \
+       && grep -q '"page": 1' "$TMP/o.jsonl" \
+       && grep -q "^# صفحة" "$TMP/o.md"; then
+        PASS=$((PASS+1)); echo "ok - pdf: txt/jsonl/md exports are written"
+    else FAIL=$((FAIL+1)); echo "FAIL - pdf exports (out=[$out])"; cat "$TMP/perr"; ls -l "$TMP" | head; fi
+else
+    echo "skip - pdf export test absent sample"
+fi
+
 echo "---"
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]
