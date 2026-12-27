@@ -6,7 +6,32 @@
 
    ترتيب النداء مهم: SetImage قبل SetSourceResolution، وإلا حذّرت tesseract
    «Invalid resolution 0 dpi» واستعملت 70، وقلّت الدقة. */
-#include <zlib.h>
+/* zlib بحرس مشترك مع runtime_pdf.c وruntime_tls.c: الملفات تُدمج في وحدة
+   ترجمة واحدة، فتصريح واحد يكفي. لا نضمّ zlib.h هنا لأنه يتعارض مع تصريح
+   بي_دي_إف لنفس الرموز (z_stream مقابل tbn_zstream)، فنستعمل التصريحات
+   المشتركة نفسها، ويُبنى برنامج يجمع OCR وPDF بلا تعارض. */
+#ifndef TBN_ZLIB_DECLARED
+#define TBN_ZLIB_DECLARED
+typedef unsigned char tbn_zbyte;
+typedef unsigned int tbn_zuint;
+typedef unsigned long tbn_zulong;
+typedef struct {
+    const tbn_zbyte *next_in; tbn_zuint avail_in; tbn_zulong total_in;
+    tbn_zbyte *next_out; tbn_zuint avail_out; tbn_zulong total_out;
+    const char *msg; void *state;
+    void *(*zalloc)(void *, tbn_zuint, tbn_zuint);
+    void (*zfree)(void *, void *);
+    void *opaque;
+    int data_type; tbn_zulong adler; tbn_zulong reserved;
+} tbn_zstream;
+const char *zlibVersion(void);
+int inflateInit2_(tbn_zstream *strm, int window_bits, const char *version, int stream_size);
+int inflate(tbn_zstream *strm, int flush);
+int inflateEnd(tbn_zstream *strm);
+#define TBN_Z_OK 0
+#define TBN_Z_STREAM_END 1
+#define TBN_Z_BUF_ERROR (-5)
+#endif
 
 #ifndef TBN_OCR_DECLS
 #define TBN_OCR_DECLS
@@ -121,17 +146,17 @@ static TBN_UNUSED int tbn_ocr_png(const unsigned char *d, size_t n, TbnOcrImage 
     size_t stride = ((size_t)w * (size_t)chan * (size_t)depth + 7) / 8;
     size_t rawlen = (stride + 1) * (size_t)h;
     unsigned char *raw = (unsigned char *)tbn_xmalloc(rawlen);
-    z_stream zs;
+    tbn_zstream zs;
     memset(&zs, 0, sizeof zs);
-    if (inflateInit(&zs) != Z_OK) { free(raw); *why = "تعذّر تهيئة فك الضغط"; goto fail; }
+    if (inflateInit2_(&zs, 15, zlibVersion(), (int)sizeof(tbn_zstream)) != TBN_Z_OK) { free(raw); *why = "تعذّر تهيئة فك الضغط"; goto fail; }
     zs.next_in = idat;
-    zs.avail_in = (uInt)idat_len;
+    zs.avail_in = (tbn_zuint)idat_len;
     zs.next_out = raw;
-    zs.avail_out = (uInt)rawlen;
-    int irc = inflate(&zs, Z_FINISH);
+    zs.avail_out = (tbn_zuint)rawlen;
+    int irc = inflate(&zs, 4 /* Z_FINISH */);
     size_t got = rawlen - zs.avail_out;
     inflateEnd(&zs);
-    if (got < rawlen || (irc != Z_STREAM_END && irc != Z_OK)) {
+    if (got < rawlen || (irc != TBN_Z_STREAM_END && irc != TBN_Z_OK)) {
         free(raw);
         *why = "بيانات PNG المضغوطة تالفة";
         goto fail;
