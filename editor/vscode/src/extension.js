@@ -242,4 +242,9 @@ function deactivate() {
     return client ? client.stop() : undefined;
 }
 
-module.exports = { activate, deactivate };
+/* نصدّر ما يحتاجه الاختبار في editor/vscode/test/run_tests.js:
+ * السلوك نفسه يُجرّب مباشرة بلا VS Code حقيقي. */
+module.exports = {
+    activate, deactivate,
+    bundledDir, exposeCompilerOnPath, hasCCompiler, warnMissingCCompiler, maybeCreateAgentsMd
+};

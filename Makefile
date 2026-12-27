@@ -43,11 +43,17 @@ all: tibyan
 tibyan: $(SRC) $(HDR) VERSION
 	$(CC) $(CFLAGS) -o $@ $(SRC) -lm
 
+# اختبارات إضافة VS Code: تعمل بلا VS Code (vscode مزيّف)، وتُتخطى بلا node
+editor-extension-test:
+	@if command -v node >/dev/null 2>&1; then node editor/vscode/test/run_tests.js; \
+	 else echo "skip - إضافة VS Code (لا node)"; fi
+
 editor-test: src/editor.c src/lexer.c src/loader.c src/stdlib.c src/parser.c src/diag.c $(HDR)
 	$(CC) $(CFLAGS) -DTIBYAN_EDITOR_TEST -o $@ src/editor.c src/lexer.c src/loader.c src/stdlib.c src/parser.c src/diag.c -lm
 
 test: tibyan editor-test playground/playground
 	./editor-test
+	@$(MAKE) --no-print-directory editor-extension-test
 	sh tests/run_tests.sh ./tibyan
 	sh tests/language_surface_test.sh ./tibyan
 	sh tests/packages_test.sh ./tibyan
@@ -102,4 +108,4 @@ release: tibyan
 clean:
 	rm -f tibyan editor-test tools/gen_runtime src/runtime_text.h src/runtime_sqlite_text.h src/runtime_threads_text.h src/runtime_pdf_text.h src/runtime_png_text.h src/runtime_ocr_text.h src/runtime_tls_text.h src/version.h
 
-.PHONY: all test install uninstall release clean
+.PHONY: all test install uninstall release clean editor-extension-test
