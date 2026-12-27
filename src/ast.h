@@ -126,6 +126,11 @@ typedef struct {
     Stmt *globals;    /* top-level ثابت declarations */
 } Program;
 
+/* أقصى عمق تداخل كتل: المحلل المعجمي يرفض أي بادئة أعمق، ومصفوفات
+   المحلل وتوليد الكود كلها تُحجز بهذا الحجم. أي كتابة بعد الحد انهيار،
+   فالحد الواحد يربط الرفض بالحجز بدل أن يتصادفوا. */
+#define TIBYAN_MAX_NEST 128
+
 /* Arabic fatal error: file, line, what is wrong, how to fix. Never returns. */
 void tibyan_error(const char *file, int line, const char *what, const char *fix);
 /* يكتب العدد بالأرقام العربية المشرقية ٠١٢٣ في out */

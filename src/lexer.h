@@ -50,5 +50,9 @@ const char *token_kind_ar(TokenKind k);
 void tibyan_norm_ar(const char *in, char *out, size_t cap);
 /* مقارنة أسماء بلا همزات ولا تشكيل */
 bool tibyan_name_eq(const char *a, const char *b);
+/* مسافة التحرير بين اسمين بعد التوحيد، بالحروف لا البايتات: تُستعمل في «هل تقصد» */
+int tibyan_name_distance(const char *a, const char *b);
+/* عدد حروف النص بترميز UTF-8 */
+int tibyan_utf8_count(const char *s);
 
 #endif

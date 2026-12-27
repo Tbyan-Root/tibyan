@@ -185,20 +185,36 @@ static int compile_tbn(const char *input, const char *output,
         ? snprintf(cpath, sizeof cpath, "%s", emit_c)
         : snprintf(cpath, sizeof cpath, "%s.tibyan-tmp.c", output);
     if (cpath_len < 0 || (size_t)cpath_len >= sizeof cpath) {
-        fprintf(stderr, "خطأ في ملف «%s»، في السطر ١: المسار أطول من الحد المسموح (%zu حرفًا)\nالإصلاح: قصّر مسار الملف أو اسم الناتج\n",
-                input, sizeof cpath - 1);
+        fprintf(stderr, "خطأ: مسار ملف C أطول من الحد المسموح (%zu حرفًا)، من «%s»\nالإصلاح: قصّر مسار الملف أو اسم الناتج\n",
+                sizeof cpath - 1, input);
         tibyan_arena_end();
         return 1;
     }
-    FILE *out = fopen(cpath, "wb");
+    /* نكتب ملف C إلى مسار مؤقت ثم ننقله بعد نجاح التوليد: لو انتهى
+       التوليد بخطأ لا يبقى ملف C مقطوع مكان الملف المطلوب بـ--emit-c */
+    char ctmp[1100];
+    int ctmp_len = snprintf(ctmp, sizeof ctmp, "%s.part", cpath);
+    if (ctmp_len < 0 || (size_t)ctmp_len >= sizeof ctmp) {
+        fprintf(stderr, "خطأ: مسار ملف C أطول من الحد المسموح (%zu حرفًا)، من «%s»\nالإصلاح: قصّر مسار الملف أو اسم الناتج\n",
+                sizeof ctmp - 1, input);
+        tibyan_arena_end();
+        return 1;
+    }
+    FILE *out = fopen(ctmp, "wb");
     if (!out) {
-        fprintf(stderr, "خطأ في ملف «%s»، في السطر ١: لا يمكن كتابة ملف C المؤقت %s\nالإصلاح: تأكد من صلاحيات الكتابة في المجلد\n",
-                input, cpath);
+        fprintf(stderr, "خطأ: لا يمكن كتابة ملف C المؤقت «%s» من «%s»\nالإصلاح: تأكد من صلاحيات الكتابة في المجلد\n",
+                ctmp, input);
         tibyan_arena_end();
         return 1;
     }
     codegen_program(prog, out);
-    fclose(out);
+    if (fclose(out) != 0 || rename(ctmp, cpath) != 0) {
+        remove(ctmp);
+        fprintf(stderr, "خطأ: تعذّر إتمام كتابة ملف C «%s» من «%s»\nالإصلاح: تأكد من صلاحيات الكتابة والمساحة في المجلد\n",
+                cpath, input);
+        tibyan_arena_end();
+        return 1;
+    }
 
     const char *compiler = cc;
     if (!compiler) compiler = getenv("TIBYAN_CC");
@@ -224,6 +240,11 @@ static int compile_tbn(const char *input, const char *output,
     }
     argv[n++] = "-std=c11";
     argv[n++] = "-Wall"; argv[n++] = "-Wextra"; argv[n++] = "-Werror";
+    /* حاول/التقط يُبنى على setjmp/longjmp، وgcc يحذّر أن أي متغير محلي
+       يُعدَّل بينهما قد يُستعاد. المتغيرات العددية نعلنها volatile في
+       توليد الكود، وما يبقى تحذيرًا زائفًا عن مؤقتات لا تعيش عبر القفزة،
+       فنكتمه هنا بدل أن يمنع بناء برنامج سليم. */
+    argv[n++] = "-Wno-clobbered";
     argv[n++] = "-O2";
     if (windows) argv[n++] = "-s"; /* بلا PDB: أنظف وأصغر */
     argv[n++] = "-o"; argv[n++] = (char *)output;
@@ -253,10 +274,11 @@ static int compile_tbn(const char *input, const char *output,
     if (!keep_c) remove(cpath);
     tibyan_arena_end(); /* تحرير كل ذاكرة الترجمة */
     if (rc != 0) {
+        /* خطأ أدوات بناء لا خطأ في الكود: لا ننسبه إلى سطر في ملف المصدر */
         if (windows)
-            fprintf(stderr, "خطأ في ملف «%s»، في السطر ١: فشل مترجم C لبناء نسخة Windows\nالإصلاح: ثبّت zig أو mingw-w64 أو مرّر --cc بمترجم مناسب\n", input);
+            fprintf(stderr, "خطأ في بناء الملف التنفيذي من «%s»: فشل مترجم C لبناء نسخة Windows\nالإصلاح: ثبّت zig أو mingw-w64 أو مرّر --cc بمترجم مناسب\n", input);
         else
-            fprintf(stderr, "خطأ في ملف «%s»، في السطر ١: فشل مترجم C في بناء الملف التنفيذي\nالإصلاح: تأكد من تثبيت cc أو gcc أو clang\n", input);
+            fprintf(stderr, "خطأ في بناء الملف التنفيذي من «%s»: فشل مترجم C\nالإصلاح: تأكد من تثبيت cc أو gcc أو clang، أو مرّر --cc بمترجم موجود\n", input);
         return 1;
     }
     return 0;

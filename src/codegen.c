@@ -88,13 +88,30 @@ typedef struct ScopeVar {
     char *name; Type type; char *type_name; struct ScopeVar *next;
 } ScopeVar;
 static ScopeVar *scope_vars = NULL;
-static int scope_depths[64];
+/* مصفوفات التداخل كلها بحجم حد المحلل نفسه: كتابة بعد الحد انهيار صامت،
+   فالحد واحد في الرفض والحجز، والحماية صريحة لا اتفاقية */
+static int scope_depths[TIBYAN_MAX_NEST];
 static int scope_sp = 0;
 static int pool_mark_id = 0;
+
+/* موضع المصدر الحالي، ليكون خطأ التوليد في مكانه لا في «السطر ١» */
+static const char *cur_file_cg = NULL;
+static int cur_line_cg = 0;
+
+/* تجاوز عمق التداخل في توليد الكود: رسالة عربية لا كتابة خارج المصفوفة.
+   المحلل يرفض هذا قبلنا، فوجودها حماية مزدوجة فقط. */
+static void nest_overflow(const char *what) {
+    char msg[256];
+    snprintf(msg, sizeof msg, "تداخل %s أعمق من الحد المسموح (%d مستوى)",
+             what, TIBYAN_MAX_NEST - 1);
+    tibyan_error(cur_file_cg, cur_line_cg, msg,
+                 "قلّل تداخل الكتل: ٤ مسافات لكل مستوى، والحد ١٢٧ مستوى");
+}
 
 static void scope_push(void) {
     int n = 0;
     for (ScopeVar *v = scope_vars; v; v = v->next) n++;
+    if (scope_sp >= TIBYAN_MAX_NEST) nest_overflow("الكتل");
     scope_depths[scope_sp++] = n;
 }
 static void scope_add_named(const char *name, Type type, const char *tn) {
@@ -122,13 +139,19 @@ typedef struct {
     bool is_switch;
     int label_id; /* >=0: break via goto (string switch) */
 } LoopCtx;
-static LoopCtx loop_stack[64];
+static LoopCtx loop_stack[TIBYAN_MAX_NEST];
 static int loop_sp = 0;
+static void loop_push(LoopCtx c) {
+    if (loop_sp >= TIBYAN_MAX_NEST) nest_overflow("الحلقات");
+    loop_stack[loop_sp++] = c;
+}
 static int try_depth = 0;
 static const char *cur_ret_type_name = NULL;
 static const char *cur_func_name = "الرئيسية";
 /* موقع المصدر قبل كل جملة: خطأ التشغيل يعرف الملف والسطر والدالة */
 static void gen_set_loc(const char *file, int line) {
+    cur_file_cg = file;
+    cur_line_cg = line > 0 ? line : 1;
     ind(); fputs("tbn_set_loc(", O);
     gen_string_literal(file ? file : "?");
     fprintf(O, ", %d, ", line > 0 ? line : 1);
@@ -704,15 +727,31 @@ static void gen_block(Stmt *body, Type ret) {
     ind(); fputs("}\n", O);
 }
 /* after each statement, drain temporaries created by it (mark of enclosing block) */
-static int current_mark_stack[64];
+static int current_mark_stack[TIBYAN_MAX_NEST];
 static int current_mark_sp = 0;
+
+/* هل في هذه الدالة حاول/التقط؟ الدالة التي فيها setjmp يجب أن تكون
+   متغيراتها العددية volatile، وإلا فقيمة المتغير بعد longjmp غير معرّفة
+   حسب معيار C: البرنامج قد يقرأ قيمة قديمة بلا أي تحذير. */
+static bool stmt_has_try(Stmt *s) {
+    for (; s; s = s->next) {
+        if (s->kind == ST_TRY) return true;
+        if (stmt_has_try(s->then_body)) return true;
+        if (stmt_has_try(s->else_body)) return true;
+    }
+    return false;
+}
+static bool cg_has_try = false;
 
 static void gen_stmt(Stmt *s, Type ret) {
     switch (s->kind) {
     case ST_VAR: {
         char *m = mangle_name(s->name);
         char *ct = c_type_named(s->decl_type, s->decl_type_name);
-        ind(); fprintf(O, "%s %s", ct, m);
+        bool vol = cg_has_try && (s->decl_type == TY_INT ||
+                                  s->decl_type == TY_DOUBLE ||
+                                  s->decl_type == TY_BOOL);
+        ind(); fprintf(O, "%s %s%s", ct, vol ? "volatile " : "", m);
         tibyan_xfree(ct);
         if (s->expr) {
             fputs(" = ", O);
@@ -933,7 +972,7 @@ static void gen_stmt(Stmt *s, Type ret) {
             int bmark = pool_mark_id++;
             ind(); fprintf(O, "size_t __pool_mark_%d = tbn_pool_mark(); (void)__pool_mark_%d;\n", bmark, bmark);
             scope_push();
-            loop_stack[loop_sp++] = (LoopCtx){scope_count(), bmark, try_depth, false, -1};
+            loop_push((LoopCtx){scope_count(), bmark, try_depth, false, -1});
             gen_stmts(s->then_body, ret);
             loop_sp--;
             scope_pop_release();
@@ -955,7 +994,7 @@ static void gen_stmt(Stmt *s, Type ret) {
             int bmark = pool_mark_id++;
             ind(); fprintf(O, "size_t __pool_mark_%d = tbn_pool_mark(); (void)__pool_mark_%d;\n", bmark, bmark);
             scope_push();
-            loop_stack[loop_sp++] = (LoopCtx){scope_count(), bmark, try_depth, false, -1};
+            loop_push((LoopCtx){scope_count(), bmark, try_depth, false, -1});
             gen_stmts(s->then_body, ret);
             loop_sp--;
             scope_pop_release();
@@ -1027,7 +1066,7 @@ static void gen_stmt(Stmt *s, Type ret) {
             }
             indent_level++;
             ind(); fprintf(O, "__done%d = true;\n", id);
-            loop_stack[loop_sp++] = (LoopCtx){scope_count(), mark, try_depth, true, id};
+            loop_push((LoopCtx){scope_count(), mark, try_depth, true, id});
             gen_block(cs->then_body, ret);
             loop_sp--;
             indent_level--;
@@ -1036,7 +1075,7 @@ static void gen_stmt(Stmt *s, Type ret) {
         if (def) {
             ind(); fprintf(O, "if (!__done%d) {\n", id);
             indent_level++;
-            loop_stack[loop_sp++] = (LoopCtx){scope_count(), mark, try_depth, true, id};
+            loop_push((LoopCtx){scope_count(), mark, try_depth, true, id});
             gen_block(def->then_body, ret);
             loop_sp--;
             indent_level--;
@@ -1121,7 +1160,7 @@ static void gen_stmt(Stmt *s, Type ret) {
                 int bmark = pool_mark_id++;
                 ind(); fprintf(O, "size_t __pool_mark_%d = tbn_pool_mark(); (void)__pool_mark_%d;\n", bmark, bmark);
                 scope_push();
-                loop_stack[loop_sp++] = (LoopCtx){scope_count(), bmark, try_depth, false, -1};
+                loop_push((LoopCtx){scope_count(), bmark, try_depth, false, -1});
                 gen_stmts(s->then_body, ret);
                 loop_sp--;
                 scope_pop_release();
@@ -1162,7 +1201,7 @@ static void gen_stmt(Stmt *s, Type ret) {
             {
                 int bmark = pool_mark_id++;
                 ind(); fprintf(O, "size_t __pool_mark_%d = tbn_pool_mark(); (void)__pool_mark_%d;\n", bmark, bmark);
-                loop_stack[loop_sp++] = (LoopCtx){scope_count(), bmark, try_depth, false, -1};
+                loop_push((LoopCtx){scope_count(), bmark, try_depth, false, -1});
                 gen_stmts(s->then_body, ret);
                 loop_sp--;
                 ind(); fprintf(O, "tbn_pool_drain_to(__pool_mark_%d);\n", bmark);
@@ -1481,8 +1520,11 @@ void codegen_program(Program *prog, FILE *out) {
         }
         int mark = pool_mark_id++;
         ind(); fprintf(O, "size_t __pool_mark_%d = tbn_pool_mark(); (void)__pool_mark_%d;\n", mark, mark);
+        if (current_mark_sp >= TIBYAN_MAX_NEST) nest_overflow("الدوال");
         current_mark_stack[current_mark_sp++] = mark;
+        cg_has_try = stmt_has_try(f->body);
         gen_stmts(f->body, f->ret);
+        cg_has_try = false;
         current_mark_sp--;
         scope_pop_release();
         ind(); fputs("tbn_pool_drain_to(__pool_mark_func);\n", O);
@@ -1520,6 +1562,7 @@ void codegen_program(Program *prog, FILE *out) {
     {
         int mark = pool_mark_id++;
         ind(); fprintf(O, "size_t __pool_mark_%d = tbn_pool_mark(); (void)__pool_mark_%d;\n", mark, mark);
+        if (current_mark_sp >= TIBYAN_MAX_NEST) nest_overflow("الدوال");
         current_mark_stack[current_mark_sp++] = mark;
         for (Stmt *g = prog->globals; g; g = g->next) {
             gen_set_loc(g->file, g->line);
@@ -1530,7 +1573,9 @@ void codegen_program(Program *prog, FILE *out) {
             fputs(";\n", O);
             ind(); fprintf(O, "tbn_pool_drain_to(__pool_mark_%d);\n", mark);
         }
+        cg_has_try = stmt_has_try(prog->stmts);
         gen_stmts(prog->stmts, TY_VOID);
+        cg_has_try = false;
         current_mark_sp--;
     }
     scope_pop_release();

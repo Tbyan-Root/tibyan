@@ -355,6 +355,66 @@ bool tibyan_name_eq(const char *a, const char *b) {
     return strcmp(na, nb) == 0;
 }
 
+/* فك ترميز UTF-8 إلى حروف: نعدّ الحروف لا البايتات، فلا تُحسب الحروف
+   العربية ثلاثة أضعاف الإنجليزية في مسافة «هل تقصد» */
+static int utf8_to_cps(const char *s, unsigned int *out, int cap) {
+    const unsigned char *p = (const unsigned char *)s;
+    int n = 0;
+    while (*p && n < cap) {
+        unsigned int cp;
+        int len;
+        if (p[0] < 0x80) { cp = p[0]; len = 1; }
+        else if ((p[0] & 0xE0) == 0xC0) { cp = p[0] & 0x1F; len = 2; }
+        else if ((p[0] & 0xF0) == 0xE0) { cp = p[0] & 0x0F; len = 3; }
+        else { cp = p[0] & 0x07; len = 4; }
+        for (int i = 1; i < len; i++) {
+            if ((p[i] & 0xC0) != 0x80) { len = i; break; }
+            cp = (cp << 6) | (p[i] & 0x3F);
+        }
+        out[n++] = cp;
+        p += len;
+    }
+    return n;
+}
+
+int tibyan_utf8_count(const char *s) {
+    int n = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        int len = (*p < 0x80) ? 1 : ((*p & 0xE0) == 0xC0) ? 2 : ((*p & 0xF0) == 0xE0) ? 3 : 4;
+        p += len;
+        n++;
+    }
+    return n;
+}
+
+/* مسافة ليفنشتاين بالحروف، بعد توحيد الهمزات والتشكيل */
+int tibyan_name_distance(const char *a, const char *b) {
+    if (!a || !b) return 1000;
+    char na[208], nb[208];
+    tibyan_norm_ar(a, na, sizeof na);
+    tibyan_norm_ar(b, nb, sizeof nb);
+    unsigned int ca[96], cb[96];
+    int la = utf8_to_cps(na, ca, 96);
+    int lb = utf8_to_cps(nb, cb, 96);
+    if (la == 0) return lb;
+    if (lb == 0) return la;
+    int prev[97], cur[97];
+    for (int j = 0; j <= lb; j++) prev[j] = j;
+    for (int i = 1; i <= la; i++) {
+        cur[0] = i;
+        for (int j = 1; j <= lb; j++) {
+            int sub = prev[j - 1] + (ca[i - 1] == cb[j - 1] ? 0 : 1);
+            int del = prev[j] + 1;
+            int ins = cur[j - 1] + 1;
+            int m = sub < del ? sub : del;
+            cur[j] = m < ins ? m : ins;
+        }
+        for (int j = 0; j <= lb; j++) prev[j] = cur[j];
+    }
+    return prev[lb];
+}
+
 TokenList lex_source(const char *file, const char *src) {
     TokenList l = {0};
     const unsigned char *s = (const unsigned char *)src;
@@ -362,7 +422,7 @@ TokenList lex_source(const char *file, const char *src) {
     int line = 1;
     lex_bracket_depth = 0;
     lex_line_has_tokens = false;
-    int indent_stack[128]; int indent_sp = 0;
+    int indent_stack[TIBYAN_MAX_NEST]; int indent_sp = 0;
     indent_stack[0] = 0;
     bool at_line_start = true;
     /* skip UTF-8 BOM */
@@ -403,7 +463,7 @@ TokenList lex_source(const char *file, const char *src) {
                         "اجعلها ٤ أو ٨ أو ١٢ مسافة حسب مستوى الكتلة");
                 }
                 if (col > indent_stack[indent_sp]) {
-                    if (indent_sp + 1 >= 128)
+                    if (indent_sp + 1 >= TIBYAN_MAX_NEST)
                         tibyan_error(file, line, "مسافة بادئة عميقة جدًا",
                                      "قلّل تداخل الكتل");
                     indent_stack[++indent_sp] = col;

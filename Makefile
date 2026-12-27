@@ -40,6 +40,7 @@ editor-test: src/editor.c src/lexer.c src/loader.c src/stdlib.c src/parser.c $(H
 test: tibyan editor-test playground/playground
 	./editor-test
 	sh tests/run_tests.sh ./tibyan
+	sh tests/language_surface_test.sh ./tibyan
 	sh tests/packages_test.sh ./tibyan
 	sh tests/playground_test.sh ./tibyan
 

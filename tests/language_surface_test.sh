@@ -1,0 +1,595 @@
+#!/bin/sh
+# اختبار سطح اللغة الكامل: ملف واحد يمرّ على كل ما في دليل/مواصفات-اللغة.md
+# وعلى المكتبات الجديدة (قاعدة، خيوط، بي_دي_إف، كاتب PNG)، ويحرس أخطاء
+# الترجمة التي وُجدت فعلًا حتى لا ترجع.
+# التشغيل: sh tests/language_surface_test.sh ./tibyan
+set -u
+TIBYAN="${1:-./tibyan}"
+REPO="$(cd "$(dirname "$TIBYAN")" && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+PASS=0; FAIL=0
+
+pass() { PASS=$((PASS+1)); echo "ok - $1"; }
+fail() { FAIL=$((FAIL+1)); echo "FAIL - $1 $2"; }
+
+# expect_ok <name> <expected-output> <source>
+expect_ok() {
+    printf '%s\n' "$3" > "$TMP/t.tbn"
+    out="$("$TIBYAN" run "$TMP/t.tbn" 2>"$TMP/err")"
+    rc=$?
+    if [ $rc -eq 0 ] && [ "$out" = "$2" ]; then
+        pass "$1"
+    else
+        fail "$1" "(rc=$rc out=[$out] expected=[$2])"
+        sed -n '1,3p' "$TMP/err"
+    fi
+}
+
+# expect_err <name> <source> [stderr-pattern]
+expect_err() {
+    printf '%s\n' "$2" > "$TMP/t.tbn"
+    out="$("$TIBYAN" run "$TMP/t.tbn" 2>"$TMP/err")"
+    rc=$?
+    if [ $rc -ne 0 ] && grep -q "${3:-خطأ}" "$TMP/err"; then
+        pass "$1"
+    else
+        fail "$1" "(rc=$rc out=[$out] wanted error matching [${3:-خطأ}])"
+        sed -n '1,3p' "$TMP/err"
+    fi
+}
+
+# expect_rc <name> <wanted-exit-code> <source-file>
+# يحرس الانهيار الصامت: أي ١٣٩ في أي مكان يفشل الاختبار
+expect_rc() {
+    "$TIBYAN" run "$3" >"$TMP/out" 2>"$TMP/err"
+    rc=$?
+    if [ "$rc" = "$2" ]; then
+        pass "$1"
+    else
+        fail "$1" "(rc=$rc wanted=$2)"
+        sed -n '1,3p' "$TMP/err"
+    fi
+}
+
+echo "== الأعداد =="
+expect_ok "numbers arabic int" "٤٢" 'اطبع(٤٢)'
+expect_ok "numbers western accepted" "٤٢" 'اطبع(42)'
+expect_ok "numbers mixed in one expression" "٣" 'اطبع(1 + ٢)'
+expect_ok "numbers hex" "٣١" 'اطبع(0x1F)'
+expect_ok "numbers binary" "١٠" 'اطبع(0b1010)'
+expect_ok "numbers thousands separator" "١٢٣٤٥" 'اطبع(١٢٬٣٤٥)'
+expect_ok "numbers percent suffix" "٠٫٥" 'اطبع(٥٠٪)'
+expect_ok "numbers int division truncates" "٢" 'اطبع(١٢ / ٥)'
+expect_ok "numbers real division" "٢٫٤" 'اطبع(١٢٫٠ / ٥)'
+expect_ok "numbers modulo" "١" 'اطبع(٧ % ٣)'
+expect_ok "numbers power" "١٠٢٤" 'اطبع(٢ ^ ١٠)'
+expect_ok "numbers power right assoc" "٥١٢" 'اطبع(٢ ^ ٣ ^ ٢)'
+expect_ok "numbers min int64" "-٩٢٢٣٣٧٢٠٣٦٨٥٤٧٧٥٨٠٨" 'اطبع(-٩٢٢٣٣٧٢٠٣٦٨٥٤٧٧٥٨٠٨)'
+expect_ok "numbers precedence" "١٤" 'اطبع(٢ + ٣ * ٤)'
+expect_ok "numbers western output switch" "42" 'أرقام_غربية()
+اطبع(٤٢)'
+expect_ok "numbers arabic output restored" "٤٢" 'أرقام_غربية()
+أرقام_عربية()
+اطبع(٤٢)'
+expect_err "numbers int overflow error" 'متغير س: صحيح = ٩٢٢٣٣٧٢٠٣٦٨٥٤٧٧٥٨٠٧
+اطبع(س + ١)' "فيضان"
+
+echo "== النصوص والاستيفاء =="
+expect_ok "strings interpolation" "الطالبة سارة عمرها ٢٢ سنة" 'متغير الاسم: نص = "سارة"
+متغير العمر: صحيح = ٢٢
+اطبع("الطالبة {الاسم} عمرها {العمر} سنة")'
+expect_ok "strings interpolation expression" "الحاصل ٥" 'اطبع("الحاصل {٢ + ٣}")'
+expect_ok "strings literal braces" "مفتاح {س} حرفي" 'اطبع("مفتاح {{س}} حرفي")'
+expect_ok "strings literal empty braces" "{}" 'اطبع("{{}}")'
+expect_ok "strings concat" "أب" 'اطبع("أ" + "ب")'
+expect_ok "strings length chars" "٤" 'استورد "نصوص"
+اطبع(طول_نص("عربي"))'
+expect_ok "strings length bytes" "٨" 'استورد "نصوص"
+اطبع(طول_بايتات("عربي"))'
+expect_ok "strings escape backslash" 'أ\ب' 'اطبع("أ\\ب")'
+expect_ok "strings substring" "مرحبا" 'استورد "نصوص"
+اطبع(جزء_نص("مرحبا بالعالم"، ٠، ٥))'
+expect_ok "strings replace" "أسج" 'استورد "نصوص"
+اطبع(استبدال_نص("أبج"، "ب"، "س"))'
+expect_ok "strings split" '["أ", "ب", "ج"]' 'استورد "نصوص"
+اطبع(تقسيم_نص("أ،ب،ج"، "،"))'
+expect_ok "strings trim" "س" 'استورد "نصوص"
+اطبع(قص_نص("  س  "))'
+expect_ok "strings upper" "ABC" 'استورد "نصوص"
+اطبع(حروف_كبيرة("abc"))'
+expect_ok "strings lower" "abc" 'استورد "نصوص"
+اطبع(حروف_صغيرة("ABC"))'
+expect_ok "strings contains" "صح" 'استورد "نصوص"
+اطبع(يحتوي_نص("أبج"، "ب"))'
+
+echo "== القوائم =="
+expect_ok "lists index" "١٠" 'متغير ق = [١٠، ٢٠، ٣٠]
+اطبع(ق[٠])'
+expect_ok "lists negative index" "٣٠" 'متغير ق = [١٠، ٢٠، ٣٠]
+اطبع(ق[-١])'
+expect_ok "lists slice" "[٢٠, ٣٠]" 'متغير ق = [١٠، ٢٠، ٣٠، ٤٠]
+اطبع(ق[١..٣])'
+expect_ok "lists push and length" "٤" 'استورد "مجموعات"
+متغير ق = [١، ٢، ٣]
+أضف(ق، ٤)
+اطبع(طول_قائمة(ق))'
+expect_ok "lists pop returns last" "٣" 'استورد "مجموعات"
+متغير ق = [١، ٢، ٣]
+اطبع(احذف_أخير(ق))'
+expect_ok "lists contains" "صح" 'استورد "مجموعات"
+اطبع(يحتوي_قائمة([١، ٢]، ٢))'
+expect_ok "lists sort" "[١, ٢, ٣]" 'استورد "مجموعات"
+اطبع(فرز_قائمة([٣، ١، ٢]))'
+expect_ok "lists reverse" "[٣, ٢, ١]" 'استورد "مجموعات"
+اطبع(عكس_قائمة([١، ٢، ٣]))'
+expect_ok "lists join" "١-٢-٣" 'استورد "مجموعات"
+اطبع(دمج_قائمة([١، ٢، ٣]، "-"))'
+expect_ok "lists remove" "صح" 'استورد "مجموعات"
+متغير ق = [١، ٢، ٣]
+اطبع(احذف_من_قائمة(ق، ٢))'
+expect_err "lists index out of range" 'متغير ق = [١]
+اطبع(ق[٥])' "خارج النطاق"
+
+echo "== القواميس =="
+expect_ok "maps get" "سارة" 'استورد "مجموعات"
+متغير م = {"الاسم": "سارة"}
+اطبع(قيمة_قاموس(م، "الاسم"))'
+expect_ok "maps contains false" "خطأ" 'استورد "مجموعات"
+متغير م = {"الاسم": "سارة"}
+اطبع(يحتوي_قاموس(م، "العمر"))'
+expect_ok "maps keys" '["أ"]' 'استورد "مجموعات"
+اطبع(مفاتيح_قاموس({"أ": ١}))'
+expect_ok "maps length" "٢" 'استورد "مجموعات"
+اطبع(طول_قاموس({"أ": ١، "ب": ٢}))'
+expect_ok "maps delete" "١" 'استورد "مجموعات"
+متغير م = {"أ": ١، "ب": ٢}
+احذف_قاموس(م، "ب")
+اطبع(طول_قاموس(م))'
+expect_err "maps missing key raises" 'استورد "مجموعات"
+متغير م = {"أ": ١}
+اطبع(قيمة_قاموس(م، "لا"))' "خطأ"
+expect_ok "maps bracket read with text key" "١" 'متغير م = {"أ": ١}
+اطبع(م["أ"])'
+expect_ok "maps bracket write with text key" "٢" 'استورد "مجموعات"
+متغير م = {"أ": ١}
+م["ب"] = ٢
+اطبع(طول_قاموس(م))'
+expect_err "maps bracket read of missing key raises" 'متغير م = {"أ": ١}
+اطبع(م["لا"])' "مفتاح غير موجود"
+expect_err "maps bracket needs text key" 'متغير م = {"أ": ١}
+اطبع(م[١])' "نصًا"
+
+echo "== العضوية والمقارنة =="
+expect_ok "membership list" "صح" 'اطبع(٢ في [١، ٢، ٣])'
+expect_ok "membership not in list" "صح" 'اطبع(٥ ليس في [١، ٢، ٣])'
+expect_ok "membership in text" "صح" 'اطبع("ب" في "أبج")'
+expect_ok "membership in map key" "صح" 'استورد "مجموعات"
+متغير م = {"العمر": ١}
+اطبع("العمر" في م)'
+expect_ok "chained comparison" "صح" 'متغير س: صحيح = ٥
+اطبع(١ < س < ١٠)'
+expect_ok "chained comparison false" "خطأ" 'متغير س: صحيح = ١٥
+اطبع(١ < س < ١٠)'
+
+echo "== البنى والتعدادات =="
+expect_ok "structs construct and read" "أساسيات ٣٢٠" 'بنية كتاب:
+    العنوان: نص
+    الصفحات: صحيح
+متغير ك: كتاب = كتاب("أساسيات"، ٣٢٠)
+اطبع(ك.العنوان، ك.الصفحات)'
+expect_ok "structs field assign" "٤٠٠" 'بنية كتاب:
+    العنوان: نص
+    الصفحات: صحيح
+متغير ك: كتاب = كتاب("أساسيات"، ٣٢٠)
+ك.الصفحات = ٤٠٠
+اطبع(ك.الصفحات)'
+expect_ok "structs in list" "سارة ٩٥
+محمد ٨٠" 'بنية طالب:
+    الاسم: نص
+    الدرجة: صحيح
+متغير الطلاب: قائمة = [طالب("سارة"، ٩٥)، طالب("محمد"، ٨٠)]
+لكل ط في الطلاب:
+    اطبع(ط.الاسم، ط.الدرجة)'
+expect_err "structs field type checked" 'بنية كتاب:
+    الصفحات: صحيح
+متغير ك: كتاب = كتاب("نص")' "يناسب"
+expect_ok "enums compare" "صح" 'تعداد فصل:
+    صيف
+    شتا
+متغير ف = صيف
+اطبع(ف == صيف)'
+expect_ok "enums in switch" "صيف" 'تعداد فصل:
+    صيف
+    شتا
+متغير ف = صيف
+طابق ف:
+    عندما صيف:
+        اطبع("صيف")
+    غير_ذلك:
+        اطبع("شتا")'
+
+echo "== الدوال =="
+expect_ok "functions typed" "٤٢" 'دالة جمع(أ: صحيح، ب: صحيح) صحيح:
+    الراجع أ + ب
+اطبع(جمع(٢٠، ٢٢))'
+expect_ok "functions recursion" "١٢٠" 'دالة عاملي(ن: صحيح) صحيح:
+    لو ن <= ١:
+        الراجع ١
+    الراجع ن * عاملي(ن - ١)
+اطبع(عاملي(٥))'
+expect_ok "functions any return" "٧" 'دالة مربع(س):
+    الراجع س * س
+اطبع(مربع(٧) - ٤٢)'
+expect_ok "functions no params" "ثابت" 'دالة قيمة() نص:
+    الراجع "ثابت"
+اطبع(قيمة())'
+expect_ok "functions return exits early" "٤" 'دالة أول_زوجي(ق: قائمة) صحيح:
+    لكل ع في ق:
+        لو ع % ٢ == ٠:
+            الراجع ع
+    الراجع -١
+اطبع(أول_زوجي([١، ٣، ٤]))'
+expect_err "functions wrong arg count" 'دالة ف(أ: صحيح) صحيح:
+    الراجع أ
+اطبع(ف(١، ٢))' "تتوقع"
+expect_err "functions param type mismatch" 'دالة ف(أ: صحيح) صحيح:
+    الراجع أ
+اطبع(ف("نص"))' "يناسب"
+
+echo "== التكرار =="
+expect_ok "loops foreach" "٦" 'متغير م: صحيح = ٠
+لكل ع في [١، ٢، ٣]:
+    م = م + ع
+اطبع(م)'
+expect_ok "loops while" "١٠" 'متغير س: صحيح = ٠
+طالما س < ١٠:
+    س = س + ١
+اطبع(س)'
+expect_ok "loops do while runs once" "١" 'متغير س: صحيح = ٥
+كرّر:
+    س = س + ١
+بينما س < ٠
+اطبع(س - ٥)'
+expect_ok "loops break" "٦" 'متغير م: صحيح = ٠
+لكل ع في [١، ٢، ٣، ٤]:
+    لو ع == ٤:
+        توقف
+    م = م + ع
+اطبع(م)'
+expect_ok "loops continue" "٧" 'متغير م: صحيح = ٠
+لكل ع في [١، ٢، ٣، ٤]:
+    لو ع == ٣:
+        تابع
+    م = م + ع
+اطبع(م)'
+expect_ok "loops foreach snapshot" "٢" 'استورد "مجموعات"
+متغير ق = [١، ٢]
+متغير ع: صحيح = ٠
+لكل عنصر في ق:
+    ع = ع + ١
+    أضف(ق، ٩)
+اطبع(ع)'
+expect_ok "loops nested" "٣" 'متغير م: صحيح = ٠
+لكل أ في [١، ٢، ٣]:
+    لكل ب في [١، ٢، ٣]:
+        لو أ == ب:
+            م = م + ١
+اطبع(م)'
+
+echo "== الشروط =="
+expect_ok "conditions else if" "مراهق" 'متغير العمر: صحيح = ١٥
+لو العمر >= ١٨:
+    اطبع("بالغ")
+وإلا لو العمر >= ١٣:
+    اطبع("مراهق")
+وإلا:
+    اطبع("طفل")'
+expect_ok "conditions ternary expression" "ناجح" 'متغير الدرجة: صحيح = ٩٥
+متغير التقدير: نص = "ناجح" إذا الدرجة >= ٩٠ وإلا "راسب"
+اطبع(التقدير)'
+expect_ok "conditions logical ops" "صح" 'اطبع(١ < ٢ و ٣ >= ٣)'
+expect_ok "conditions not" "صح" 'اطبع(ليس خطأ)'
+expect_ok "conditions short circuit" "خطأ" 'اطبع(خطأ و (١ / ٠ == ١))'
+expect_err "conditions need bool" 'لو ١:
+    اطبع(١)' "منطقيًا"
+
+echo "== حاول والتقط وتأكد =="
+expect_ok "try catch conversion" "فشل" 'استورد "نصوص"
+حاول:
+    متغير س: صحيح = نص_إلى_صحيح("كلام")
+عند_حدوث_خطأ رسالة:
+    اطبع("فشل")'
+expect_ok "try catch runtime div0" "قسمة" 'حاول:
+    متغير س: صحيح = ١ / ٠
+    اطبع(س)
+عند_حدوث_خطأ رسالة:
+    اطبع("قسمة")'
+expect_ok "try catch error message" "صح" 'استورد "نصوص"
+حاول:
+    متغير س: صحيح = نص_إلى_صحيح("كلام")
+عند_حدوث_خطأ رسالة:
+    اطبع(طول_نص(رسالة) > ٠)'
+expect_ok "assert passes" "بعد" 'تأكد(صح، "لا")
+اطبع("بعد")'
+expect_ok "assert fails and is caught" "صح" 'استورد "نصوص"
+حاول:
+    تأكد(خطأ، "رسالة الفشل")
+عند_حدوث_خطأ رسالة:
+    اطبع(يحتوي_نص(رسالة، "رسالة الفشل"))'
+expect_ok "try continues after catch" "٢" 'متغير ع: صحيح = ٠
+لكل س في [١، ٠، ١]:
+    حاول:
+        ع = ع + (١ / س)
+    عند_حدوث_خطأ رسالة:
+        ع = ع + ٠
+اطبع(ع)'
+
+echo "== النطاق والثوابت =="
+expect_ok "scope const visible in function" "١٠٠" 'ثابت الحد: صحيح = ١٠٠
+دالة اقرأ_الحد() صحيح:
+    الراجع الحد
+اطبع(اقرأ_الحد())'
+expect_err "scope top var not visible in function" 'متغير س: صحيح = ١
+دالة ف() صحيح:
+    الراجع س
+اطبع(ف())' "غير معرّف"
+expect_err "scope const cannot be reassigned" 'ثابت س: صحيح = ١
+س = ٢' "ثابت"
+expect_ok "scope local shadows nothing" "٢" 'متغير س: صحيح = ١
+دالة ف(س: صحيح) صحيح:
+    الراجع س
+اطبع(ف(٢))'
+
+echo "== التحويلات =="
+expect_ok "convert to text arabic digits" "٤٢" 'اطبع(تحويل_نص(٤٢))'
+expect_ok "convert int to text western" "42" 'استورد "نصوص"
+اطبع(صحيح_إلى_نص(٤٢))'
+expect_ok "convert text to int arabic" "١٢٣" 'استورد "نصوص"
+اطبع(نص_إلى_صحيح("١٢٣"))'
+expect_ok "convert text to number" "١٫٥" 'استورد "نصوص"
+اطبع(نص_إلى_رقم("١٫٥"))'
+expect_ok "convert number to text" "1.5" 'استورد "نصوص"
+اطبع(رقم_إلى_نص(١٫٥))'
+expect_ok "convert int widens to double" "٣٫٥" 'متغير س: عشري = ٣
+اطبع(س + 0.5)'
+expect_err "convert bad text rejected" 'استورد "نصوص"
+اطبع(نص_إلى_صحيح("كلام"))' "ليس عددًا"
+
+echo "== JSON =="
+expect_ok "json generate" '{"أ":1,"ب":[2,3]}' 'استورد "بيانات"
+اطبع(جيسون_توليد({"أ": ١، "ب": [٢، ٣]}))'
+expect_ok "json parse and key" "١" 'استورد "بيانات"
+متغير م = جيسون_تحليل("{\"س\": 1}")
+اطبع(جيسون_مفتاح(م، "س"))'
+expect_ok "json valid" "صح" 'استورد "بيانات"
+اطبع(جيسون_سليم("{\"x\": 1}"))'
+expect_ok "json invalid" "خطأ" 'استورد "بيانات"
+اطبع(جيسون_سليم("{خطأ"))'
+expect_ok "json len" "٢" 'استورد "بيانات"
+اطبع(جيسون_طول(جيسون_تحليل("[1, 2]")))'
+expect_ok "json element" "٢" 'استورد "بيانات"
+اطبع(جيسون_عنصر(جيسون_تحليل("[1, 2]"), ١))'
+expect_ok "json has" "صح" 'استورد "بيانات"
+اطبع(جيسون_فيه(جيسون_تحليل("{\"k\": 1}"), "k"))'
+
+echo "== الملفات =="
+cat > "$TMP/files.tbn" <<EOF
+استورد "ملفات"
+استورد "مجموعات"
+متغير مسار: نص = "$TMP/ملف.txt"
+اطبع(كتابة_ملف(مسار، "أولًا"))
+اطبع(إلحاق_ملف(مسار، "ثانيًا"))
+اطبع(قراءة_ملف(مسار))
+اطبع(وجود_ملف(مسار))
+اطبع(طول_قائمة(قائمة_ملفات("$TMP")) > ٠)
+اطبع(حذف_ملف(مسار))
+اطبع(وجود_ملف(مسار))
+EOF
+out="$("$TIBYAN" run "$TMP/files.tbn" 2>"$TMP/err")"
+if [ "$out" = "صح
+صح
+أولًاثانيًا
+صح
+صح
+صح
+خطأ" ]; then pass "files write append read exists list delete"; else
+    fail "files write append read exists list delete" "([$out])"; sed -n '1,3p' "$TMP/err"
+fi
+expect_err "files missing file error" 'استورد "ملفات"
+اطبع(قراءة_ملف("/لا/يوجد/ملف.txt"))' "لا يمكن فتح الملف"
+
+echo "== قاعدة بيانات SQLite =="
+cat > "$TMP/db.tbn" <<EOF
+استورد "قاعدة"
+استورد "بيانات"
+استورد "ملفات"
+استورد "مجموعات"
+متغير مسار: نص = "$TMP/طلاب.db"
+حذف_ملف(مسار)
+متغير ق: صحيح = افتح_قاعدة(مسار)
+اطبع(ق > ٠)
+أنشئ_جدول(ق، "طلاب"، {"الاسم": "نص"، "العمر": "صحيح"})
+أضف_صف(ق، "طلاب"، {"الاسم": "سارة"، "العمر": ٢٢})
+أضف_صف(ق، "طلاب"، {"الاسم": "محمد"، "العمر": ٢٦})
+اطبع(عدد_التغييرات(ق))
+اطبع(آخر_معرّف(ق))
+لكل ص في استعلم(ق، "SELECT الاسم FROM طلاب ORDER BY العمر"):
+    اطبع(قيمة_قاموس(ص، "الاسم"))
+متغير س: أي = صف_واحد_بقيم(ق، "SELECT العمر FROM طلاب WHERE الاسم = ?"، ["محمد"])
+اطبع(جيسون_مفتاح(س، "العمر"))
+اطبع(طول_قائمة(استعلم_بقيم(ق، "SELECT * FROM طلاب WHERE الاسم = ?"، ["سارة' OR '1'='1"])))
+اطبع(طول_نص(إصدار_القاعدة()) > ٠)
+اطبع(أغلق_قاعدة(ق))
+EOF
+out="$("$TIBYAN" run "$TMP/db.tbn" 2>"$TMP/err")"
+if [ "$out" = "صح
+١
+٢
+سارة
+محمد
+٢٦
+٠
+صح
+صح" ]; then pass "db open create insert query bind row lastid changes close"; else
+    fail "db open create insert query bind row lastid changes close" "([$out])"; sed -n '1,4p' "$TMP/err"
+fi
+expect_ok "db sqlite version" "صح" 'استورد "قاعدة"
+اطبع(طول_نص(إصدار_القاعدة()) > ٠)'
+
+echo "== الخيوط =="
+cat > "$TMP/th.tbn" <<'EOF'
+استورد "خيوط"
+استورد "مجموعات"
+ثابت القناة: صحيح = قناة()
+دالة عامل١():
+    أرسل_لقناة(القناة، "أ")
+دالة عامل٢():
+    أرسل_لقناة(القناة، "ب")
+متغير خ١: صحيح = شغّل_خيط("عامل١")
+متغير خ٢: صحيح = شغّل_خيط("عامل٢")
+متغير رسائل: قائمة = [استقبل_من_قناة(القناة)، استقبل_من_قناة(القناة)]
+اطبع(دمج_قائمة(فرز_قائمة(رسائل)، ""))
+اطبع(انتظر_خيط(خ١))
+اطبع(انتظر_خيط(خ٢))
+أغلق_قناة(القناة)
+EOF
+out="$("$TIBYAN" run "$TMP/th.tbn" 2>"$TMP/err")"
+if [ "$out" = "أب
+صح
+صح" ]; then pass "threads two workers channel join"; else
+    fail "threads two workers channel join" "([$out])"; sed -n '1,4p' "$TMP/err"
+fi
+expect_ok "threads cores" "صح" 'استورد "خيوط"
+اطبع(عدد_الأنوية() > ٠)'
+
+echo "== ضغط Flate (بي_دي_إف) =="
+python3 - "$TMP/مضغوط.bin" <<'PY'
+import sys, zlib
+data = "نص عربي مضغوط بالفلِيت لاختبار فكّ الضغط.".encode("utf-8")
+open(sys.argv[1], "wb").write(zlib.compress(data))
+PY
+cat > "$TMP/flate.tbn" <<EOF
+استورد "بي_دي_إف"
+استورد "ملفات"
+متغير خام: نص = قراءة_ملف("$TMP/مضغوط.bin")
+اطبع(فكّ(خام))
+EOF
+out="$("$TIBYAN" run "$TMP/flate.tbn" 2>"$TMP/err")"
+if [ "$out" = "نص عربي مضغوط بالفلِيت لاختبار فكّ الضغط." ]; then pass "flate decode real zlib stream"; else
+    fail "flate decode real zlib stream" "([$out])"; sed -n '1,4p' "$TMP/err"
+fi
+expect_err "flate decode rejects garbage" 'استورد "بي_دي_إف"
+اطبع(فكّ("ليس ضغطًا"))' "خطأ"
+
+echo "== كاتب PNG =="
+cat > "$TMP/png.tbn" <<EOF
+استورد "رسوميات"
+رسم_جديد(٨، ٨)
+رسم_مستطيل(٠، ٠، ٧، ٧، ١)
+اطبع(حفظ_رسم("$TMP/صورة.png"))
+اطبع(حفظ_رسم("$TMP/صورة.ppm"))
+EOF
+out="$("$TIBYAN" run "$TMP/png.tbn" 2>"$TMP/err")"
+if [ "$out" = "صح
+صح" ]; then pass "png and ppm written"; else
+    fail "png and ppm written" "([$out])"; sed -n '1,3p' "$TMP/err"
+fi
+if python3 - "$TMP/صورة.png" "$TMP/صورة.ppm" <<'PY'
+import sys, zlib, struct
+d = open(sys.argv[1], "rb").read()
+assert d[:8] == b"\x89PNG\r\n\x1a\n", "bad signature"
+i = 8; idat = b""; seen = []
+while i < len(d):
+    ln = struct.unpack(">I", d[i:i+4])[0]
+    typ = d[i+4:i+8]; data = d[i+8:i+8+ln]
+    crc = struct.unpack(">I", d[i+8+ln:i+12+ln])[0]
+    assert zlib.crc32(typ+data) & 0xffffffff == crc, "bad crc " + typ.decode()
+    seen.append(typ)
+    if typ == b"IDAT": idat += data
+    i += 12 + ln
+assert seen[0] == b"IHDR" and seen[-1] == b"IEND", seen
+raw = zlib.decompress(idat)
+assert len(raw) == 8 * (1 + 8 * 3), len(raw)
+assert open(sys.argv[2], "rb").read(11) == b"P6\n8 8\n255\n"
+PY
+then pass "png structure valid (crc, IHDR/IDAT/IEND, zlib, ppm header)"; else
+    fail "png structure valid (crc, IHDR/IDAT/IEND, zlib, ppm header)" ""
+fi
+
+echo "== أخطاء الترجمة التعليمية (حماية من الرجوع) =="
+expect_err "stdlib call without import names its unit" 'متغير س = ٤
+اطبع(صحيح_إلى_نص(س))' "قياسية في وحدة «نصوص»"
+expect_err "stdlib call suggests استورد وقت" 'نوم_وقت(٥)' "قياسية في وحدة «وقت»"
+expect_err "near-miss suggests closest stdlib name" 'اطبع(اقرأ_ملف("x"))' "هل تقصد «قراءة_ملف»"
+expect_err "unknown function keeps plain message" 'اطبع(مجهولة(١))' "دالة غير معرّفة"
+expect_err "user function typo suggests local name" 'دالة جمع_عددين(أ: صحيح) صحيح:
+    الراجع أ
+اطبع(جمع_عدين(١))' "هل تقصد «جمع_عددين»"
+# خطأ الأدوات (مترجم C غائب) لا يُنسب إلى سطر في ملف المصدر
+printf '%s\n' 'اطبع("ok")' > "$TMP/بناء.tbn"
+"$TIBYAN" build "$TMP/بناء.tbn" -o "$TMP/بناء.exe" --target windows >/dev/null 2>"$TMP/err"
+if command -v zig >/dev/null 2>&1 || command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+    pass "windows build error has no fake line number (toolchain present, skipped)"
+elif grep -q "السطر" "$TMP/err"; then
+    fail "windows build error has no fake line number" "([$(sed -n 1p "$TMP/err")])"
+else
+    pass "windows build error has no fake line number"
+fi
+
+echo "== عمق التداخل: لا انهيار صامت =="
+for n in 1 64 65 70 127; do
+    python3 -c "
+n=$n
+lines=[' '*(4*i)+'لو صح:' for i in range(n)]
+lines.append(' '*(4*n)+'اعرض \"عمق\"')
+open('$TMP/nest$n.tbn','w').write('\n'.join(lines)+'\n')"
+    expect_rc "nesting depth $n runs" 0 "$TMP/nest$n.tbn"
+done
+for n in 128 200; do
+    python3 -c "
+n=$n
+lines=[' '*(4*i)+'لو صح:' for i in range(n)]
+lines.append(' '*(4*n)+'اعرض \"عمق\"')
+open('$TMP/nest$n.tbn','w').write('\n'.join(lines)+'\n')"
+    expect_rc "nesting depth $n rejected cleanly" 1 "$TMP/nest$n.tbn"
+    if grep -q "مسافة بادئة عميقة" "$TMP/err"; then pass "nesting depth $n explains itself"; else
+        fail "nesting depth $n explains itself" "([$(sed -n 1p "$TMP/err")])"
+    fi
+done
+python3 -c "
+lines=[' '*(4*i)+'بينما خطأ:' for i in range(70)]
+lines.append(' '*(4*70)+'اعرض \"لا\"')
+open('$TMP/loop70.tbn','w').write('\n'.join(lines)+'\n')"
+expect_rc "nested loops depth 70 run" 0 "$TMP/loop70.tbn"
+
+# --emit-c لا يترك ملف C مقطوعًا عند فشل الترجمة
+rm -f "$TMP/مقطوع.c" "$TMP/مقطوع.c.part"
+"$TIBYAN" build "$TMP/nest128.tbn" -o "$TMP/مقطوع" --emit-c "$TMP/مقطوع.c" >/dev/null 2>&1
+if [ ! -e "$TMP/مقطوع.c" ] && [ ! -e "$TMP/مقطوع.c.part" ]; then
+    pass "emit-c leaves no partial C on failure"
+else
+    fail "emit-c leaves no partial C on failure" ""
+fi
+printf '%s\n' 'اعرض "مرحبا"' > "$TMP/سليم.tbn"
+"$TIBYAN" build "$TMP/سليم.tbn" -o "$TMP/سليم" --emit-c "$TMP/سليم.c" >/dev/null 2>&1
+if [ -s "$TMP/سليم.c" ] && grep -q "Generated by Tibyan" "$TMP/سليم.c" && [ ! -e "$TMP/سليم.c.part" ]; then
+    pass "emit-c writes complete C on success"
+else
+    fail "emit-c writes complete C on success" ""
+fi
+
+echo "== install.sh من مسار ==="
+if [ -f "$REPO/install.sh" ]; then
+    rm -rf "$TMP/prefix"
+    if ( cd "$TMP" && TIBYAN_PREFIX="$TMP/prefix" sh "$REPO/install.sh" >/dev/null 2>&1 ) &&
+       [ -x "$TMP/prefix/bin/tibyan" ]; then
+        pass "install.sh works from its own path outside the tree"
+    else
+        fail "install.sh works from its own path outside the tree" ""
+    fi
+fi
+
+echo "---"
+echo "passed: $PASS, failed: $FAIL"
+[ "$FAIL" -eq 0 ]

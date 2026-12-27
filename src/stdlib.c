@@ -183,3 +183,28 @@ const Builtin *tibyan_find_builtin(Program *prog, const char *name) {
     }
     return NULL;
 }
+
+const char *tibyan_builtin_lib_of(const char *name) {
+    if (!name || !*name) return NULL;
+    for (int i = 0; BUILTINS[i].name; i++)
+        if (tibyan_name_eq(BUILTINS[i].name, name)) return BUILTINS[i].lib;
+    return NULL;
+}
+
+/* عتبة الاقتراح: حركة أو حركتان في اسم من ٦ حروف فأكثر، وحركة واحدة في
+   اسم أقصر. أوسع من ذلك يقترح اسمًا بعيدًا فيضلّل بدل أن ينفع. */
+const char *tibyan_builtin_nearest(const char *name, const char **lib) {
+    if (!name || !*name) return NULL;
+    int len = tibyan_utf8_count(name);
+    int maxd = len >= 6 ? 2 : 1;
+    const char *best = NULL;
+    int bestd = maxd + 1;
+    const char *bestlib = NULL;
+    for (int i = 0; BUILTINS[i].name; i++) {
+        int d = tibyan_name_distance(BUILTINS[i].name, name);
+        if (d == 0) continue; /* هو نفسه: لا اقتراح */
+        if (d < bestd) { bestd = d; best = BUILTINS[i].name; bestlib = BUILTINS[i].lib; }
+    }
+    if (lib) *lib = bestlib;
+    return best;
+}

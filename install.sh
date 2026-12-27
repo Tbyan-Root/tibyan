@@ -8,6 +8,15 @@ set -eu
 PREFIX="${TIBYAN_PREFIX:-$HOME/.local}"
 BIN_DIR="$PREFIX/bin"
 MAN_DIR="$PREFIX/share/man/man1"
+
+# جذر افتراضي = مجلد السكربت نفسه، فيعمل «sh مسار/install.sh» من أي مكان.
+# في حالة «curl | sh» لا يوجد مسار سكربت حقيقي، فنرجع إلى المجلد الحالي.
+SCRIPT_DIR=""
+if [ -n "${0:-}" ] && [ -f "$0" ]; then
+    SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+fi
+ROOT_DIR="${SCRIPT_DIR:-.}"
+
 mkdir -p "$BIN_DIR" "$MAN_DIR"
 
 install_tree() {
@@ -45,11 +54,12 @@ if [ -n "${TIBYAN_RELEASE_URL:-}" ]; then
     # أول مجلد داخل الحزمة هو جذرها
     ROOT="$(find "$TMP" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
     install_tree "${ROOT:-$TMP}"
-elif [ -f "./tibyan" ] || [ -f "./Makefile" ]; then
-    install_tree "."
+elif [ -f "$ROOT_DIR/tibyan" ] || [ -f "$ROOT_DIR/Makefile" ]; then
+    install_tree "$ROOT_DIR"
 else
     echo "خطأ: حدّد TIBYAN_RELEASE_URL برابط حزمة الإصدار،" >&2
-    echo "أو شغّل السكربت من داخل مجلد المصدر أو الحزمة المفكوكة." >&2
+    echo "أو شغّل السكربت من داخل مجلد المصدر أو الحزمة المفكوكة:" >&2
+    echo "  sh مسار/install.sh" >&2
     exit 1
 fi
 

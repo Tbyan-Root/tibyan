@@ -14,5 +14,11 @@ typedef struct {
 
 bool tibyan_is_stdlib(const char *name);
 const Builtin *tibyan_find_builtin(Program *prog, const char *name);
+/* اسم الوحدة التي فيها دالة قياسية بهذا الاسم، أو NULL لو الاسم غير قياسي.
+   تُستعمل في رسالة «دالة غير معرّفة» لتقول الوحدة المطلوبة بدل تخمين السبب. */
+const char *tibyan_builtin_lib_of(const char *name);
+/* أقرب اسم قياسي إلى هذا الاسم (لـ«هل تقصد»)، أو NULL إن لم يوجد قريب.
+   *lib يستقبل وحدة الدالة المقترحة، أو NULL إن كانت متاحة دائمًا. */
+const char *tibyan_builtin_nearest(const char *name, const char **lib);
 
 #endif

@@ -120,10 +120,39 @@ static Type check_expr(Checker *c, Expr *e) {
         Func *f = find_func(c->prog, e->str);
         const Builtin *bi = f ? NULL : tibyan_find_builtin(c->prog, e->str);
         if (!f && !bi) {
-            char msg[256];
-            snprintf(msg, sizeof msg, "دالة غير معرّفة: %s", e->str);
-            tibyan_error(e->file, e->line, msg,
-                         "عرّف الدالة بـ «دالة» أو استورد ملفها أو مكتبتها القياسية");
+            /* الرسالة تقول السبب الحقيقي: الوحدة الناقصة إن كان الاسم قياسيًا،
+               أو أقرب اسم إن كان خطأً إملائيًا، لا «عرّف الدالة» لكل حالة */
+            char msg[300], fix[400];
+            const char *owner = tibyan_builtin_lib_of(e->str);
+            if (owner) {
+                snprintf(msg, sizeof msg, "الدالة %s قياسية في وحدة «%s»", e->str, owner);
+                snprintf(fix, sizeof fix, "أضف في أول الملف: استورد \"%s\"", owner);
+            } else {
+                const char *near_lib = NULL;
+                const char *near = tibyan_builtin_nearest(e->str, &near_lib);
+                int near_d = near ? tibyan_name_distance(near, e->str) : 1000;
+                Func *near_f = NULL;
+                for (Func *g = c->prog->funcs; g; g = g->next) {
+                    if (tibyan_name_eq(g->name, e->str)) continue;
+                    int d = tibyan_name_distance(g->name, e->str);
+                    if (d < near_d) { near_d = d; near_f = g; near = NULL; }
+                }
+                int maxd = tibyan_utf8_count(e->str) >= 6 ? 2 : 1;
+                snprintf(msg, sizeof msg, "دالة غير معرّفة: %s", e->str);
+                if (near_f && near_d <= maxd)
+                    snprintf(fix, sizeof fix,
+                             "هل تقصد «%s»؟ معرّفة في هذا الملف: صحّح الاسم", near_f->name);
+                else if (near && near_d <= maxd && near_lib)
+                    snprintf(fix, sizeof fix,
+                             "هل تقصد «%s»؟ قياسية في وحدة «%s»: أضف استورد \"%s\"",
+                             near, near_lib, near_lib);
+                else if (near && near_d <= maxd)
+                    snprintf(fix, sizeof fix, "هل تقصد «%s»؟", near);
+                else
+                    snprintf(fix, sizeof fix,
+                             "عرّف الدالة بـ «دالة» أو استورد ملفها أو مكتبتها القياسية");
+            }
+            tibyan_error(e->file, e->line, msg, fix);
         }
         size_t want = f ? f->nparams : (size_t)bi->nparams;
         if (e->nargs != want) {
