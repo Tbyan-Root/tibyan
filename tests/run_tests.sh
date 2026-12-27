@@ -534,7 +534,7 @@ if cmp -s "$TMP/unfmt.tbn" "$TMP/unfmt1.tbn" && \
    "$TIBYAN" fmt "$TMP/unfmt.tbn" --check; then
     PASS=$((PASS+1)); echo "ok - fmt idempotent preserves comments and output"
 else FAIL=$((FAIL+1)); echo "FAIL - fmt"; cat "$TMP/unfmt.tbn" "$TMP/err"; fi
-for ex in main basics helper bench doc_example runtime_safety; do
+for ex in main basics helper bench doc_example runtime_safety مقبس-ويب; do
     if "$TIBYAN" fmt "examples/$ex.tbn" --check >/dev/null 2>&1; then
         PASS=$((PASS+1)); echo "ok - fmt check examples/$ex.tbn"
     else FAIL=$((FAIL+1)); echo "FAIL - fmt check examples/$ex.tbn"; fi
