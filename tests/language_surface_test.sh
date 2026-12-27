@@ -525,6 +525,82 @@ fi
 expect_err "files missing file error" 'استورد "ملفات"
 اطبع(قراءة_ملف("/لا/يوجد/ملف.txt"))' "لا يمكن فتح الملف"
 
+echo "== قراءة ملف بتيار =="
+printf 'أول\nثاني\nثالث' > "$TMP/بلا-نهاية.txt"
+printf 'أ\nب\n' > "$TMP/بنهاية.txt"
+: > "$TMP/فارغ.txt"
+printf 'واحد\r\nاثنان\r\n' > "$TMP/crlf.txt"
+printf 'أ\n\nب' > "$TMP/فراغ-في-الوسط.txt"
+python3 - "$TMP/طويل.txt" <<'PYLONG'
+import sys
+open(sys.argv[1], "w").write("x" * 200000 + "\n" + "y\n")
+PYLONG
+python3 - "$TMP/كثير.txt" <<'PYMANY'
+import sys
+with open(sys.argv[1], "w") as f:
+    for i in range(50000):
+        f.write("%05d\n" % i)
+PYMANY
+
+# نمط القراءة نفسه في كل اختبار: طالما ليس هل_انتهى_ملف
+cat > "$TMP/سطر.tbn" <<'PYFN'
+دالة اقرأ_الأسطر(المسار: نص) قائمة:
+    متغير م: صحيح = فتح_ملف_للقراءة(المسار)
+    متغير نتيجة: قائمة = []
+    طالما ليس هل_انتهى_ملف(م):
+        أضف(نتيجة، اقرأ_سطر_من_ملف(م))
+    أغلق_ملف(م)
+    الراجع نتيجة
+PYFN
+run_lines() { # <name> <file> <expected joined by |> <count>
+    {
+        printf 'استورد "ملفات"\nاستورد "نصوص"\nاستورد "مجموعات"\n'
+        cat "$TMP/سطر.tbn"
+        printf 'متغير س: قائمة = اقرأ_الأسطر("%s")\n' "$2"
+        printf 'اطبع(طول_قائمة(س))\nاطبع(دمج_قائمة(س، "|"))\n'
+    } > "$TMP/سطر-تشغيل.tbn"
+    out="$("$TIBYAN" run "$TMP/سطر-تشغيل.tbn" 2>"$TMP/err")"
+    want="$(printf '%s\n%s' "$4" "$3")"
+    if [ "$out" = "$want" ]; then pass "stream $1"; else
+        fail "stream $1" "(out=[$out] want=[$want])"; sed -n '1,3p' "$TMP/err"
+    fi
+}
+run_lines "no trailing newline" "$TMP/بلا-نهاية.txt" "أول|ثاني|ثالث" "٣"
+run_lines "trailing newline" "$TMP/بنهاية.txt" "أ|ب" "٢"
+run_lines "empty file" "$TMP/فارغ.txt" "" "٠"
+run_lines "crlf stripped" "$TMP/crlf.txt" "واحد|اثنان" "٢"
+run_lines "empty line kept" "$TMP/فراغ-في-الوسط.txt" "أ||ب" "٣"
+run_lines "fifty thousand lines" "$TMP/كثير.txt" "$(python3 -c "
+print('|'.join('%05d' % i for i in range(50000)))")" "٥٠٠٠٠"
+
+cat > "$TMP/طويل-تشغيل.tbn" <<EOF
+استورد "ملفات"
+استورد "نصوص"
+متغير م: صحيح = فتح_ملف_للقراءة("$TMP/طويل.txt")
+متغير ط: نص = اقرأ_سطر_من_ملف(م)
+اطبع(طول_نص(ط))
+اطبع(طول_نص(اقرأ_سطر_من_ملف(م)))
+اطبع(هل_انتهى_ملف(م))
+أغلق_ملف(م)
+EOF
+out="$("$TIBYAN" run "$TMP/طويل-تشغيل.tbn" 2>"$TMP/err")"
+if [ "$out" = "٢٠٠٠٠٠
+١
+صح" ]; then pass "stream line longer than the buffer"; else
+    fail "stream line longer than the buffer" "([$out])"; sed -n '1,3p' "$TMP/err"
+fi
+
+expect_err "stream open missing file" 'استورد "ملفات"
+فتح_ملف_للقراءة("/tmp/لا-يوجد-هذا-الملف.txt")' "لا يمكن فتح الملف"
+expect_err "stream read after close" 'استورد "ملفات"
+متغير م: صحيح = فتح_ملف_للقراءة("'"$TMP"'/بنهاية.txt")
+أغلق_ملف(م)
+اطبع(اقرأ_سطر_من_ملف(م))' "مقبض ملف غير صالح"
+expect_err "stream close twice" 'استورد "ملفات"
+متغير م: صحيح = فتح_ملف_للقراءة("'"$TMP"'/بنهاية.txt")
+أغلق_ملف(م)
+أغلق_ملف(م)' "مقبض ملف غير صالح"
+
 echo "== قاعدة بيانات SQLite =="
 cat > "$TMP/db.tbn" <<EOF
 استورد "قاعدة"

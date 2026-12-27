@@ -54,6 +54,11 @@ static const Builtin BUILTINS[] = {
     B("ملفات", "انقل_ملف", "tbn_file_move", TY_BOOL, TY_STRING, TY_STRING),
     B("ملفات", "قائمة_ملفات", "tbn_dir_list", TY_LIST, TY_STRING),
     B("ملفات", "هل_مجلد", "tbn_path_is_dir", TY_BOOL, TY_STRING),
+    /* قراءة بتيار: للملفات الكبيرة التي لا تُحمَّل كاملة في الذاكرة */
+    B("ملفات", "فتح_ملف_للقراءة", "tbn_file_open_read", TY_INT, TY_STRING),
+    B("ملفات", "اقرأ_سطر_من_ملف", "tbn_file_read_line", TY_STRING, TY_INT),
+    B("ملفات", "هل_انتهى_ملف", "tbn_file_eof", TY_BOOL, TY_INT),
+    B("ملفات", "أغلق_ملف", "tbn_file_close_read", TY_BOOL, TY_INT),
     /* نصوص */
     B("نصوص", "طول_نص", "tbn_str_len", TY_INT, TY_STRING),
     B("نصوص", "طول_بايتات", "tbn_str_bytes", TY_INT, TY_STRING),
