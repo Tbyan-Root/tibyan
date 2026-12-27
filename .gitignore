@@ -43,3 +43,5 @@ editor-test
 # صور تولدها أمثلة الرسم عند التشغيل
 /*.png
 /tests/samples/*.pdf
+__pycache__/
+*.pyc
