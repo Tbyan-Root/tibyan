@@ -417,7 +417,10 @@ def run_failing(code, want):
     if r.returncode == 0 or want not in msg:
         raise SystemExit('FAIL - مثال الخطأ لم يفشل بالرسالة المتوقعة «%s»:\n%s\n--- الكود ---\n%s'
                          % (want, msg.strip()[:800], code))
-    return msg.strip().split('\n')[0]
+    first = msg.strip().split('\n')[0]
+    # مسار الملف المؤقت يخص التوليد لا القارئ
+    first = first.replace(path, 'برنامج.tbn')
+    return first
 
 
 def check_names(text, fns, keywords, extra=()):
@@ -506,7 +509,8 @@ def render_commands():
     src = io.open('src/main.c', encoding='utf-8').read()
     cmds = []
     for m in re.finditer(r'puts\("  (tibyan [^"]*)"\);', src):
-        cmds.append(m.group(1).replace('\\"', '"'))
+        line = m.group(1).replace('\\"', '"')
+        cmds.append(re.sub(r' {2,}', ' ', line).strip())
     if len(cmds) < 8:
         raise SystemExit('FAIL - لم أجد أوامر المترجم في src/main.c (وجدت %d)' % len(cmds))
     lines = ['| الأمر | ما يفعله |', '|---|---|']
