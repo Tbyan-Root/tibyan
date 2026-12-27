@@ -64,8 +64,12 @@ void ERR_print_errors_fp(FILE *fp);
 #define TBN_SSL_ERROR_SYSCALL 5
 #endif
 
-/* ---------- zlib: فك gzip، بنفس الأسلوب بلا هيدرات ---------- */
+/* ---------- zlib: فك gzip، بنفس الأسلوب بلا هيدرات ----------
+   الحرس TBN_ZLIB_DECLARED مشترك مع runtime_pdf.c: الملفان يُدمجان في وحدة
+   ترجمة واحدة، فتصريح zlib مرة واحدة يكفي، وتصريحان يتعارضان. */
 #ifndef TBN_NO_ZLIB
+#ifndef TBN_ZLIB_DECLARED
+#define TBN_ZLIB_DECLARED
 typedef unsigned char tbn_zbyte;
 typedef unsigned int tbn_zuint;
 typedef unsigned long tbn_zulong;
@@ -85,6 +89,7 @@ int inflateEnd(tbn_zstream *strm);
 #define TBN_Z_OK 0
 #define TBN_Z_STREAM_END 1
 #define TBN_Z_BUF_ERROR (-5)
+#endif
 #endif
 
 /* ---------- مخزن بايتات ينمو ---------- */

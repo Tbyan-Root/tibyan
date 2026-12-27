@@ -19,7 +19,21 @@ def ar(t):
 
 src = io.open('src/stdlib.c', encoding='utf-8').read()
 builtins = {}   # lib -> [(name, ret, [params])]
+# سجلات B() قد تنكسر على سطرين في المصدر، فنجمع السطر وتوابعه قبل التحليل،
+# وإلا اختفى اسم الدالة من الجدول المولّد بلا أثر.
+entries = []
+buf = None
 for line in src.split('\n'):
+    if buf is None:
+        if not re.match(r'\s*B0?\(', line):
+            continue
+        buf = line
+    else:
+        buf = buf + ' ' + line.strip()
+    if re.search(r'\),\s*$', buf):
+        entries.append(buf)
+        buf = None
+for line in entries:
     m = re.match(r'\s*B(0)?\((.*)\),\s*$', line)
     if not m:
         continue
@@ -73,7 +87,8 @@ for path in sorted(glob.glob('src/lib/*.tbn')):
     tib[lib] = fns
 
 order = ['نظام', 'ملفات', 'نصوص', 'مجموعات', 'شبكة', 'بيانات', 'تشفير', 'وقت', 'حساب',
-         'رياضيات', 'رسوميات', 'واجهات', 'ويب', 'خادم', 'تخزين', 'قاعدة', 'خيوط', 'بي_دي_إف', 'تعرف_النص']
+         'رياضيات', 'رسوميات', 'واجهات', 'ويب', 'خادم', 'متعدد_الأجزاء', 'توجيه', 'كوكيز',
+         'جلسات', 'ملفات_ثابتة', 'تخزين', 'قاعدة', 'خيوط', 'بي_دي_إف', 'تعرف_النص']
 
 out = []
 out.append('# مرجع الدوال الكامل')

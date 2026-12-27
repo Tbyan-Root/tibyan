@@ -1010,6 +1010,17 @@ static TBN_UNUSED bool tbn_file_exists(TbnString *path) {
     return access(path->data, F_OK) == 0;
 #endif
 }
+/* هل المسار مجلد؟ تفرّق بين ملف ومجلد بنفس الاسم، وهذا ما يمنع خدمة
+   مجلد كأنه ملف فارغ. */
+static TBN_UNUSED bool tbn_path_is_dir(TbnString *path) {
+#ifdef _WIN32
+    DWORD attrs = GetFileAttributesA(path->data);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+#else
+    struct stat st;
+    return stat(path->data, &st) == 0 && S_ISDIR(st.st_mode);
+#endif
+}
 static TBN_UNUSED bool tbn_file_delete(TbnString *path) {
     return remove(path->data) == 0;
 }
@@ -1767,6 +1778,35 @@ static TBN_UNUSED TbnList *tbn_csv_line(TbnString *line) {
 /* ---------- تشفير ---------- */
 static TBN_UNUSED uint32_t tbn_rotr(uint32_t x, int n) {
     return (x >> n) | (x << (32 - n));
+}
+/* بايتات عشوائية آمنة في صورة ستة عشرية: معرّفات الجلسات لا تُخمَّن.
+   تُقرأ من /dev/urandom، ولو تعذّر ذلك (ويندوز مثلًا) نعود إلى مولّد
+   النظام بعد خلطه بالوقت والعنوان، وهو أضعف ويُقال صراحة في التوثيق. */
+static TBN_UNUSED TbnString *tbn_random_hex(int64_t count) {
+    if (count < 1 || count > 64)
+        tbn_runtime_error("عدد بايتات عشوائية خارج ١..٦٤",
+                          "مرّر عددًا بين ١ و٦٤ لتحصل على ٢..١٢٨ حرفًا سادس عشري");
+    unsigned char buf[64];
+    size_t need = (size_t)count, got = 0;
+#ifndef _WIN32
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (f) {
+        got = fread(buf, 1, need, f);
+        fclose(f);
+    }
+#endif
+    if (got < need) {
+        srand((unsigned)(time(NULL) ^ (long)(uintptr_t)buf));
+        for (size_t i = got; i < need; i++)
+            buf[i] = (unsigned char)((unsigned)rand() >> 7);
+    }
+    static const char hex[] = "0123456789abcdef";
+    char out[129];
+    for (size_t i = 0; i < need; i++) {
+        out[i * 2] = hex[buf[i] >> 4];
+        out[i * 2 + 1] = hex[buf[i] & 15];
+    }
+    return tbn_str_new_len(out, need * 2);
 }
 static TBN_UNUSED TbnString *tbn_sha256_hex(TbnString *input) {
     static const uint32_t K[64] = {

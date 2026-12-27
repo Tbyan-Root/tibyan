@@ -7,7 +7,8 @@
    ٣ مكتبات رسمية: رياضيات (٨ وحدات)، رسوميات، واجهات */
 static const char *LIBS[] = {
     "نظام", "ملفات", "نصوص", "مجموعات", "شبكة", "بيانات", "تشفير", "وقت", "حساب",
-    "رياضيات", "رسوميات", "واجهات", "ويب", "خادم", "تخزين", "قاعدة", "خيوط", "بي_دي_إف", "تعرف_النص", NULL
+    "رياضيات", "رسوميات", "واجهات", "ويب", "خادم", "تخزين", "قاعدة", "خيوط", "بي_دي_إف", "تعرف_النص",
+    "متعدد_الأجزاء", "توجيه", "كوكيز", "جلسات", "ملفات_ثابتة", NULL
 };
 
 bool tibyan_is_stdlib(const char *name) {
@@ -46,6 +47,7 @@ static const Builtin BUILTINS[] = {
     B("ملفات", "أنشئ_مجلد", "tbn_dir_make", TY_BOOL, TY_STRING),
     B("ملفات", "انقل_ملف", "tbn_file_move", TY_BOOL, TY_STRING, TY_STRING),
     B("ملفات", "قائمة_ملفات", "tbn_dir_list", TY_LIST, TY_STRING),
+    B("ملفات", "هل_مجلد", "tbn_path_is_dir", TY_BOOL, TY_STRING),
     /* نصوص */
     B("نصوص", "طول_نص", "tbn_str_len", TY_INT, TY_STRING),
     B("نصوص", "طول_بايتات", "tbn_str_bytes", TY_INT, TY_STRING),
@@ -140,6 +142,7 @@ static const Builtin BUILTINS[] = {
     B("بيانات", "سطر_بيانات", "tbn_csv_line", TY_LIST, TY_STRING),
     /* تشفير */
     B("تشفير", "بصمة_شا256", "tbn_sha256_hex", TY_STRING, TY_STRING),
+    B("تشفير", "عشوائي_آمن", "tbn_random_hex", TY_STRING, TY_INT),
     B("تشفير", "ترميز_قاعدة64", "tbn_base64_encode", TY_STRING, TY_STRING),
     B("تشفير", "فك_قاعدة64", "tbn_base64_decode", TY_STRING, TY_STRING),
     /* وقت */
