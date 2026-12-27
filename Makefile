@@ -4,7 +4,7 @@ CFLAGS ?= -std=c11 -Wall -Wextra -Werror -O2
 VERSION := $(shell cat VERSION)
 CFLAGS += -DTIBYAN_VERSION=\"$(VERSION)\"
 SRC := src/lexer.c src/parser.c src/typecheck.c src/codegen.c src/loader.c src/stdlib.c src/editor.c src/tools.c src/main.c
-HDR := src/ast.h src/lexer.h src/parser.h src/typecheck.h src/codegen.h src/loader.h src/stdlib.h src/stdlib_tibyan.h src/runtime_text.h src/runtime_sqlite_text.h src/runtime_threads_text.h src/runtime_pdf_text.h src/editor.h src/tools.h src/version.h
+HDR := src/ast.h src/lexer.h src/parser.h src/typecheck.h src/codegen.h src/loader.h src/stdlib.h src/stdlib_tibyan.h src/runtime_text.h src/runtime_sqlite_text.h src/runtime_threads_text.h src/runtime_pdf_text.h src/runtime_ocr_text.h src/editor.h src/tools.h src/version.h
 PREFIX ?= /usr/local
 DESTDIR ?=
 BINDIR := $(DESTDIR)$(PREFIX)/bin
@@ -25,6 +25,9 @@ src/runtime_threads_text.h: src/runtime_threads.c tools/gen_runtime
 src/runtime_pdf_text.h: src/runtime_pdf.c tools/gen_runtime
 	./tools/gen_runtime src/runtime_pdf.c src/runtime_pdf_text.h RUNTIME_PDF
 
+src/runtime_ocr_text.h: src/runtime_ocr.c tools/gen_runtime
+	./tools/gen_runtime src/runtime_ocr.c src/runtime_ocr_text.h RUNTIME_OCR
+
 # version.h مولّد من VERSION وقت البناء، لا ملف مصدر يُنسى رفعه فيكسر clone نظيفًا
 src/version.h: VERSION
 	printf '#ifndef TIBYAN_VERSION_H\n#define TIBYAN_VERSION_H\n#ifndef TIBYAN_VERSION\n#define TIBYAN_VERSION "%s"\n#endif\n#endif\n' "$$(cat VERSION)" > $@
@@ -41,6 +44,7 @@ test: tibyan editor-test playground/playground
 	./editor-test
 	sh tests/run_tests.sh ./tibyan
 	sh tests/packages_test.sh ./tibyan
+	sh tests/ocr_test.sh ./tibyan
 	sh tests/playground_test.sh ./tibyan
 
 
@@ -77,6 +81,6 @@ release: tibyan
 	sh tools/make_release.sh $(VERSION)
 
 clean:
-	rm -f tibyan editor-test tools/gen_runtime src/runtime_text.h src/runtime_sqlite_text.h src/runtime_threads_text.h src/runtime_pdf_text.h src/version.h
+	rm -f tibyan editor-test tools/gen_runtime src/runtime_text.h src/runtime_sqlite_text.h src/runtime_threads_text.h src/runtime_pdf_text.h src/runtime_ocr_text.h src/version.h
 
 .PHONY: all test install uninstall release clean

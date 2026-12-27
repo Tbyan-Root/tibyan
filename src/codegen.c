@@ -1248,10 +1248,12 @@ static void gen_stmts(Stmt *s, Type ret) {
 #include "runtime_sqlite_text.h"
 #include "runtime_threads_text.h"
 #include "runtime_pdf_text.h"
+#include "runtime_ocr_text.h"
 
 bool tbn_needs_sqlite = false;
 bool tbn_needs_threads = false;
 bool tbn_needs_zlib = false;
+bool tbn_needs_tesseract = false;
 
 static void gen_func_signature(Func *f, bool proto) {
     char *m = mangle_fn(f->name);
@@ -1367,6 +1369,15 @@ void codegen_program(Program *prog, FILE *out) {
     if (tbn_needs_zlib) {
         fputs(RUNTIME_PDF, out);
         fputc('\n', out);
+    }
+    /* تعرف_النص: نضيف واجهة tesseract فقط لمن استوردها. تحتاج zlib لفكّ PNG. */
+    tbn_needs_tesseract = false;
+    for (size_t li = 0; li < prog->nlibs; li++)
+        if (tibyan_name_eq(prog->libs[li], "تعرف_النص")) tbn_needs_tesseract = true;
+    if (tbn_needs_tesseract) {
+        fputs(RUNTIME_OCR, out);
+        fputc('\n', out);
+        tbn_needs_zlib = true;
     }
     /* بنى */
     for (StructDecl *sd = prog->structs; sd; sd = sd->next) {

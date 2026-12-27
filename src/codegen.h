@@ -9,6 +9,8 @@ extern bool tbn_needs_sqlite;
 extern bool tbn_needs_threads;
 /* هل يحتاج البرنامج ربط zlib؟ */
 extern bool tbn_needs_zlib;
+/* هل يحتاج البرنامج ربط libtesseract؟ */
+extern bool tbn_needs_tesseract;
 void codegen_program(Program *prog, FILE *out);
 char *mangle_name(const char *name);
 #endif

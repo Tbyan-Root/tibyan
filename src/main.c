@@ -203,7 +203,7 @@ static int compile_tbn(const char *input, const char *output,
     const char *compiler = cc;
     if (!compiler) compiler = getenv("TIBYAN_CC");
     bool windows = target && strcmp(target, "windows") == 0;
-    char *argv[24];
+    char *argv[32];
     int n = 0;
     if (windows && !compiler) {
         /* Prefer zig cc cross-compiler, fall back to mingw. */
@@ -244,17 +244,34 @@ static int compile_tbn(const char *input, const char *output,
     if (tbn_needs_threads) argv[n++] = "-pthread";
     /* بي_دي_إف: zlib الجاهزة لفك ضغط محتوى الصفحات */
     if (tbn_needs_zlib) argv[n++] = "-lz";
+    /* تعرف_النص: libtesseract بلا حزمة تطوير. نجرّب -ltesseract أولًا (توزيعة
+       فيها رابط التطوير)، ثم اسم المكتبة المشتركة الكامل 5 ثم 4. */
+    int tess_flag = -1;
+    if (tbn_needs_tesseract) {
+        tess_flag = n;
+        argv[n++] = windows ? "-ltesseract" : "-ltesseract";
+    }
     argv[n] = NULL;
     int rc = run_cc_quiet(argv);
     if (rc != 0 && sqlite_flag >= 0 && !windows) {
         argv[sqlite_flag] = "-lsqlite3"; /* توزيعة فيها رابط التطوير فقط */
         rc = run_cc_quiet(argv);
     }
+    if (rc != 0 && tess_flag >= 0 && !windows) {
+        argv[tess_flag] = "-l:libtesseract.so.5";
+        rc = run_cc_quiet(argv);
+        if (rc != 0) {
+            argv[tess_flag] = "-l:libtesseract.so.4";
+            rc = run_cc_quiet(argv);
+        }
+    }
     if (!keep_c) remove(cpath);
     tibyan_arena_end(); /* تحرير كل ذاكرة الترجمة */
     if (rc != 0) {
         if (windows)
             fprintf(stderr, "خطأ في ملف «%s»، في السطر ١: فشل مترجم C لبناء نسخة Windows\nالإصلاح: ثبّت zig أو mingw-w64 أو مرّر --cc بمترجم مناسب\n", input);
+        else if (tess_flag >= 0)
+            fprintf(stderr, "خطأ في ملف «%s»، في السطر ١: مكتبة tesseract غير مثبتة أو غير قابلة للربط\nالإصلاح: ثبّتها (Ubuntu/Debian: sudo apt install libtesseract4 أو libtesseract5)، ثم نزّل ملف اللغة ara.traineddata إلى مجلد tessdata\n", input);
         else
             fprintf(stderr, "خطأ في ملف «%s»، في السطر ١: فشل مترجم C في بناء الملف التنفيذي\nالإصلاح: تأكد من تثبيت cc أو gcc أو clang\n", input);
         return 1;
