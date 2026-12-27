@@ -1117,16 +1117,16 @@ static TBN_UNUSED TbnList *tbn_dir_list(TbnString *path) {
    الاستهلاك ثابتًا مهما كبر الملف. */
 #define TBN_READER_MAX 64
 #define TBN_READER_CHUNK 65536
-static FILE *tbn_reader_fp[TBN_READER_MAX];
-static char *tbn_reader_buf[TBN_READER_MAX];
-static size_t tbn_reader_cap[TBN_READER_MAX];
-static size_t tbn_reader_len[TBN_READER_MAX];
-static size_t tbn_reader_pos[TBN_READER_MAX];
-static bool tbn_reader_done[TBN_READER_MAX];
+static FILE *tbn_lr_fp[TBN_READER_MAX];
+static char *tbn_lr_buf[TBN_READER_MAX];
+static size_t tbn_lr_cap[TBN_READER_MAX];
+static size_t tbn_lr_len[TBN_READER_MAX];
+static size_t tbn_lr_pos[TBN_READER_MAX];
+static bool tbn_lr_done[TBN_READER_MAX];
 
-static TBN_UNUSED size_t tbn_reader_fill(int64_t h);
-static TBN_UNUSED void tbn_reader_check(int64_t h) {
-    if (h >= 1 && h < TBN_READER_MAX && tbn_reader_fp[h]) return;
+static TBN_UNUSED size_t tbn_lr_fill(int64_t h);
+static TBN_UNUSED void tbn_lr_check(int64_t h) {
+    if (h >= 1 && h < TBN_READER_MAX && tbn_lr_fp[h]) return;
     {
         char msg[256];
         snprintf(msg, sizeof msg, "مقبض ملف غير صالح: %" PRId64, h);
@@ -1142,16 +1142,16 @@ static TBN_UNUSED int64_t tbn_file_open_read(TbnString *path) {
         tbn_runtime_error(msg, "تأكد من وجود الملف ومن صحة مساره ومن صلاحية قراءته");
     }
     for (int i = 1; i < TBN_READER_MAX; i++) {
-        if (tbn_reader_fp[i]) continue;
-        if (!tbn_reader_buf[i]) {
-            tbn_reader_buf[i] = (char *)tbn_xmalloc(TBN_READER_CHUNK);
-            tbn_reader_cap[i] = TBN_READER_CHUNK;
+        if (tbn_lr_fp[i]) continue;
+        if (!tbn_lr_buf[i]) {
+            tbn_lr_buf[i] = (char *)tbn_xmalloc(TBN_READER_CHUNK);
+            tbn_lr_cap[i] = TBN_READER_CHUNK;
         }
-        tbn_reader_fp[i] = f;
-        tbn_reader_len[i] = 0; tbn_reader_pos[i] = 0; tbn_reader_done[i] = false;
+        tbn_lr_fp[i] = f;
+        tbn_lr_len[i] = 0; tbn_lr_pos[i] = 0; tbn_lr_done[i] = false;
         /* أول قطعة الآن: الملف الفارغ يصير «انتهى» قبل أول نداء لـهل_انتهى_ملف،
            وإلا عدّ سطرًا فارغًا واحدًا */
-        tbn_reader_fill(i);
+        tbn_lr_fill(i);
         return i;
     }
     fclose(f);
@@ -1163,27 +1163,27 @@ static TBN_UNUSED int64_t tbn_file_open_read(TbnString *path) {
     return 0;
 }
 /* يقرأ قطعة جديدة إلى المخزن، ويرجع عدد البايتات المقروءة */
-static TBN_UNUSED size_t tbn_reader_fill(int64_t h) {
-    size_t r = fread(tbn_reader_buf[h], 1, tbn_reader_cap[h], tbn_reader_fp[h]);
-    tbn_reader_len[h] = r;
-    tbn_reader_pos[h] = 0;
-    if (r == 0) tbn_reader_done[h] = true;
+static TBN_UNUSED size_t tbn_lr_fill(int64_t h) {
+    size_t r = fread(tbn_lr_buf[h], 1, tbn_lr_cap[h], tbn_lr_fp[h]);
+    tbn_lr_len[h] = r;
+    tbn_lr_pos[h] = 0;
+    if (r == 0) tbn_lr_done[h] = true;
     return r;
 }
 /* سطر واحد بلا محرف نهايته، أو نص فارغ عند نهاية الملف.
    النمط الصحيح: طالما ليس هل_انتهى_ملف(م): اقرأ_سطر_من_ملف(م) */
 static TBN_UNUSED TbnString *tbn_file_read_line(int64_t h) {
-    tbn_reader_check(h);
+    tbn_lr_check(h);
     size_t cap = 256, n = 0;
     char *line = (char *)tbn_xmalloc(cap);
     for (;;) {
-        if (tbn_reader_pos[h] >= tbn_reader_len[h]) {
-            if (tbn_reader_done[h]) break;
-            if (tbn_reader_fill(h) == 0) break;
+        if (tbn_lr_pos[h] >= tbn_lr_len[h]) {
+            if (tbn_lr_done[h]) break;
+            if (tbn_lr_fill(h) == 0) break;
         }
         {
-            const char *start = tbn_reader_buf[h] + tbn_reader_pos[h];
-            size_t avail = tbn_reader_len[h] - tbn_reader_pos[h];
+            const char *start = tbn_lr_buf[h] + tbn_lr_pos[h];
+            size_t avail = tbn_lr_len[h] - tbn_lr_pos[h];
             const char *nl = (const char *)memchr(start, '\n', avail);
             size_t take = nl ? (size_t)(nl - start) : avail;
             if (n + take + 1 > cap) {
@@ -1192,12 +1192,12 @@ static TBN_UNUSED TbnString *tbn_file_read_line(int64_t h) {
             }
             memcpy(line + n, start, take);
             n += take;
-            tbn_reader_pos[h] += take;
+            tbn_lr_pos[h] += take;
             if (nl) {
-                tbn_reader_pos[h]++; /* المحرف نفسه لا يدخل السطر */
+                tbn_lr_pos[h]++; /* المحرف نفسه لا يدخل السطر */
                 /* آخر سطر في الملف: نعرفها الآن لا في دورة تالية، وإلا
                    عُدّ سطر فارغ زائد بعد كل ملف ينتهي بنهاية سطر */
-                if (tbn_reader_pos[h] >= tbn_reader_len[h]) tbn_reader_fill(h);
+                if (tbn_lr_pos[h] >= tbn_lr_len[h]) tbn_lr_fill(h);
                 break;
             }
         }
@@ -1209,14 +1209,14 @@ static TBN_UNUSED TbnString *tbn_file_read_line(int64_t h) {
 }
 /* هل انتهى الملف؟ يصير صح بعد أن تُقرأ آخر سطر فيه، لا قبلها. */
 static TBN_UNUSED bool tbn_file_eof(int64_t h) {
-    tbn_reader_check(h);
-    return tbn_reader_done[h] && tbn_reader_pos[h] >= tbn_reader_len[h];
+    tbn_lr_check(h);
+    return tbn_lr_done[h] && tbn_lr_pos[h] >= tbn_lr_len[h];
 }
 static TBN_UNUSED bool tbn_file_close_read(int64_t h) {
-    tbn_reader_check(h);
-    fclose(tbn_reader_fp[h]);
-    tbn_reader_fp[h] = NULL;
-    tbn_reader_len[h] = 0; tbn_reader_pos[h] = 0; tbn_reader_done[h] = false;
+    tbn_lr_check(h);
+    fclose(tbn_lr_fp[h]);
+    tbn_lr_fp[h] = NULL;
+    tbn_lr_len[h] = 0; tbn_lr_pos[h] = 0; tbn_lr_done[h] = false;
     return true;
 }
 
