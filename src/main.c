@@ -210,6 +210,180 @@ static int run_cc_quiet(char *const argv[]) {
 #endif
 }
 
+/* ---- أعلام ربط مكتبات النظام ----
+   كل مكتبة تضيف أعلامها إلى قائمة واحدة تُركَّب مرة واحدة بعد وحدات البرنامج:
+   لا تكتب تجربةُ مكتبةٍ مكانَ علم مكتبة أخرى، ولا يتكرر علم، ويبقى الترتيب
+   صحيحًا (المكتبة بعد من يستخدمها، والمكتبة التابعة بعد من يعتمد عليها). */
+#define TBN_LINK_MAX 32
+#define TBN_LINK_ARGV 96
+
+typedef struct {
+    char *v[TBN_LINK_MAX];
+    int n;
+} LinkFlags;
+
+static void link_add(LinkFlags *lf, const char *flag) {
+    for (int i = 0; i < lf->n; i++)
+        if (strcmp(lf->v[i], flag) == 0) return; /* بلا تكرار */
+    if (lf->n < TBN_LINK_MAX) lf->v[lf->n++] = (char *)flag;
+}
+
+static void link_add_set(LinkFlags *lf, char *const *flags) {
+    for (int i = 0; flags[i]; i++) link_add(lf, flags[i]);
+}
+
+static bool link_same(const LinkFlags *a, const LinkFlags *b) {
+    if (a->n != b->n) return false;
+    for (int i = 0; i < a->n; i++)
+        if (strcmp(a->v[i], b->v[i]) != 0) return false;
+    return true;
+}
+
+/* مكتبة نظام يحتاجها برنامج تبيان: مرشحات علم الربط بالترتيب (كل مرشح قائمة
+   أعلام)، وبرنامج تحقق يذكر رمزًا منها فيُثبت أنها موجودة وقابلة للربط،
+   ونص الإصلاح الذي يظهر في رسالة الخطأ. */
+typedef struct {
+    const char *name;  /* اسم المكتبة في الرسالة */
+    char ***cands;     /* المرشحات، كل مرشح منتهٍ بـNULL */
+    const char *probe; /* مصدر C يستدعي رمزًا من المكتبة */
+    const char *hint;  /* الإصلاح */
+} LinkLib;
+
+#ifdef _WIN32
+static char *lk_sqlite_a[] = {"-lsqlite3", NULL};
+static char **lk_sqlite[] = {lk_sqlite_a, NULL};
+static char *lk_tess_a[] = {"-ltesseract", NULL};
+static char **lk_tess[] = {lk_tess_a, NULL};
+static char *lk_ssl_a[] = {"-lssl", "-lcrypto", NULL};
+static char **lk_ssl[] = {lk_ssl_a, NULL};
+static char *lk_zlib_a[] = {"-lz", NULL};
+static char **lk_zlib[] = {lk_zlib_a, NULL};
+#else
+/* قاعدة: الرابط المشترك الجاهز أولًا (بلا حزمة تطوير)، ثم رابط التطوير */
+static char *lk_sqlite_a[] = {"-l:libsqlite3.so.0", NULL};
+static char *lk_sqlite_b[] = {"-lsqlite3", NULL};
+static char **lk_sqlite[] = {lk_sqlite_a, lk_sqlite_b, NULL};
+/* تعرف_النص: رابط التطوير إن وُجد، ثم الاسم الكامل 5 ثم 4 */
+static char *lk_tess_a[] = {"-ltesseract", NULL};
+static char *lk_tess_b[] = {"-l:libtesseract.so.5", NULL};
+static char *lk_tess_c[] = {"-l:libtesseract.so.4", NULL};
+static char **lk_tess[] = {lk_tess_a, lk_tess_b, lk_tess_c, NULL};
+/* شبكة: OpenSSL الجاهزة بلا حزمة تطوير، ثم رابط التطوير، ثم soname أقدم */
+static char *lk_ssl_a[] = {"-l:libssl.so.3", "-l:libcrypto.so.3", NULL};
+static char *lk_ssl_b[] = {"-lssl", "-lcrypto", NULL};
+static char *lk_ssl_c[] = {"-l:libssl.so.1.1", "-l:libcrypto.so.1.1", NULL};
+static char **lk_ssl[] = {lk_ssl_a, lk_ssl_b, lk_ssl_c, NULL};
+/* zlib: تُربط باسمها المعتاد، وهي في كل توزيعة تقريبًا */
+static char *lk_zlib_a[] = {"-lz", NULL};
+static char **lk_zlib[] = {lk_zlib_a, NULL};
+#endif
+
+static const LinkLib LK_SQLITE = {
+    "sqlite3", lk_sqlite,
+    "extern int sqlite3_libversion_number(void);\n"
+    "int main(void) { return sqlite3_libversion_number() > 0 ? 0 : 1; }\n",
+    "(Ubuntu/Debian: sudo apt install libsqlite3-0 أو libsqlite3-dev)"};
+
+static const LinkLib LK_TESS = {
+    "tesseract", lk_tess,
+    "extern void *TessBaseAPICreate(void);\n"
+    "int main(void) { return TessBaseAPICreate() != 0 ? 0 : 1; }\n",
+    "(Ubuntu/Debian: sudo apt install libtesseract4 أو libtesseract5)، ثم نزّل "
+    "ملف اللغة ara.traineddata إلى مجلد tessdata"};
+
+static const LinkLib LK_SSL = {
+    "OpenSSL", lk_ssl,
+    "extern void *SSL_CTX_new(void *method);\n"
+    "int main(void) { return SSL_CTX_new(0) != 0 ? 0 : 1; }\n",
+    "(Ubuntu/Debian: sudo apt install libssl3)"};
+
+static const LinkLib LK_ZLIB = {
+    "zlib", lk_zlib,
+    "extern const char *zlibVersion(void);\n"
+    "int main(void) { return zlibVersion() != 0 ? 0 : 1; }\n",
+    "(Ubuntu/Debian: sudo apt install zlib1g)"};
+
+#ifndef _WIN32
+/* نُثبت أن مرشح علم الربط يعمل فعلًا: نكتب برنامج C صغيرًا يستدعي رمزًا من
+   المكتبة ونربطه بالمرشح وحده. نجاحه يعني مكتبة موجودة وقابلة للربط، وفشله
+   يعني أنها هي الناقصة — لا مكتبة أخرى في سطر الربط. */
+static bool link_probe(char *const *cc_prefix, int prefix_n,
+                       char *const *cand, const char *probe_src) {
+    char src[] = "/tmp/tibyan-linkprobe-XXXXXX";
+    char bin[] = "/tmp/tibyan-linkprobe-bin-XXXXXX";
+    int fd = mkstemp(src);
+    int bfd = mkstemp(bin);
+    bool ok = false;
+    if (fd < 0 || bfd < 0) {
+        if (fd >= 0) close(fd);
+        if (bfd >= 0) close(bfd);
+        return false;
+    }
+    close(bfd);
+    size_t len = strlen(probe_src);
+    bool wrote = write(fd, probe_src, len) == (ssize_t)len;
+    close(fd);
+    if (wrote) {
+        char *argv[TBN_LINK_ARGV];
+        int n = 0;
+        for (int i = 0; i < prefix_n && n < 8; i++) argv[n++] = cc_prefix[i];
+        argv[n++] = "-x"; argv[n++] = "c"; /* المصدر بلا امتداد .c */
+        argv[n++] = "-o"; argv[n++] = bin;
+        argv[n++] = src;
+        for (int i = 0; cand[i] && n < TBN_LINK_ARGV - 1; i++) argv[n++] = cand[i];
+        argv[n] = NULL;
+        ok = run_cc_quiet(argv) == 0;
+    }
+    remove(src);
+    remove(bin);
+    return ok;
+}
+#endif
+
+/* أول مرشح ينجح لبرنامج التحقق، وإلا NULL: مكتبة ناقصة على الجهاز.
+   على ويندوز لا نُشغّل برنامج تحقق، فنكتفي بالمرشح الأول ونترك الحكم للمترجم. */
+static char *const *link_resolve(const LinkLib *lib, char *const *cc_prefix,
+                                 int prefix_n) {
+#ifdef _WIN32
+    (void)cc_prefix; (void)prefix_n;
+    return lib->cands[0];
+#else
+    for (int i = 0; lib->cands[i]; i++)
+        if (link_probe(cc_prefix, prefix_n, lib->cands[i], lib->probe))
+            return lib->cands[i];
+    return NULL;
+#endif
+}
+
+/* سطر الربط كاملًا: أساسه ثم أعلام المكتبات المحلولة، ثم NULL. */
+static int link_run(char *argv[], int base_n, const LinkFlags *lf) {
+    int n = base_n;
+    for (int i = 0; i < lf->n && n < TBN_LINK_ARGV - 1; i++) argv[n++] = lf->v[i];
+    argv[n] = NULL;
+    return run_cc_quiet(argv);
+}
+
+/* رسالة المكتبة الناقصة: مكتبة واحدة تسمّى وحدها، وأكثر من واحدة تُسمّى كلها،
+   فلا يُنسب الفشل إلى مكتبة ليست السبب. */
+static void print_missing_libs(const char *input, const LinkLib *const *missing,
+                               int n) {
+    if (n == 1) {
+        fprintf(stderr,
+                "خطأ في ملف «%s»، في السطر ١: مكتبة %s غير مثبتة أو غير قابلة للربط\n"
+                "الإصلاح: ثبّتها %s\n",
+                input, missing[0]->name, missing[0]->hint);
+        return;
+    }
+    fprintf(stderr,
+            "خطأ في ملف «%s»، في السطر ١: مكتبات غير مثبتة أو غير قابلة للربط:",
+            input);
+    for (int i = 0; i < n; i++)
+        fprintf(stderr, "%s%s", i ? "، " : " ", missing[i]->name);
+    fprintf(stderr, "\nالإصلاح:\n");
+    for (int i = 0; i < n; i++)
+        fprintf(stderr, "  %s: ثبّتها %s\n", missing[i]->name, missing[i]->hint);
+}
+
 static bool has_suffix(const char *s, const char *suf) {
     size_t a = strlen(s), b = strlen(suf);
     return a >= b && strcmp(s + a - b, suf) == 0;
@@ -279,7 +453,7 @@ static int compile_tbn(const char *input, const char *output,
     const char *compiler = cc;
     if (!compiler) compiler = getenv("TIBYAN_CC");
     bool windows = target && strcmp(target, "windows") == 0;
-    char *argv[32];
+    char *argv[TBN_LINK_ARGV];
     int n = 0;
     if (windows && !compiler) {
         /* Prefer zig cc cross-compiler, fall back to mingw. */
@@ -298,6 +472,7 @@ static int compile_tbn(const char *input, const char *output,
     } else {
         argv[n++] = "cc";
     }
+    int cc_n = n; /* أعلام المترجم وحدها: تُعاد كما هي لبرنامج التحقق */
     argv[n++] = "-std=c11";
     argv[n++] = "-Wall"; argv[n++] = "-Wextra"; argv[n++] = "-Werror";
     /* حاول/التقط يُبنى على setjmp/longjmp، وgcc يحذّر أن أي متغير محلي
@@ -315,81 +490,92 @@ static int compile_tbn(const char *input, const char *output,
 #else
     if (windows) argv[n++] = "-lws2_32";
 #endif
-    /* قاعدة: ربط SQLite الجاهزة في النظام، وبلا حزمة تطوير إن وُجد الرابط المشترك */
-    int sqlite_flag = -1;
-    if (tbn_needs_sqlite) {
-        sqlite_flag = n;
-        argv[n++] = windows ? "-lsqlite3" : "-l:libsqlite3.so.0";
-    }
+    /* أعلام المكتبات تُضاف بعد وحدات البرنامج دائمًا: الرابط يحلّ رموز
+       الوحدة من المكتبات التي تليها في السطر، فلا يصحّ تقديمها عليها. */
+    int base_n = n;
+
+    /* المرشح المفضّل لكل مكتبة: محاولة واحدة في الحالة الشائعة، بلا ثمن.
+       قاعدة: ربط SQLite الجاهزة في النظام، وبلا حزمة تطوير إن وُجد الرابط المشترك. */
+    LinkFlags used = {0};
+    if (tbn_needs_sqlite) link_add_set(&used, LK_SQLITE.cands[0]);
     /* خيوط: pthread جزء من libc في لينكس وماك، والوسيط يفعّل تعريفاتها */
-    if (tbn_needs_threads) argv[n++] = "-pthread";
-    /* بي_دي_إف: zlib الجاهزة لفك ضغط محتوى الصفحات */
-    if (tbn_needs_zlib) argv[n++] = "-lz";
-    /* تعرف_النص: libtesseract بلا حزمة تطوير. نجرّب -ltesseract أولًا (توزيعة
-       فيها رابط التطوير)، ثم اسم المكتبة المشتركة الكامل 5 ثم 4. */
-    int tess_flag = -1;
-    if (tbn_needs_tesseract) {
-        tess_flag = n;
-        argv[n++] = windows ? "-ltesseract" : "-ltesseract";
-    }
-    /* شبكة: TLS عبر OpenSSL الجاهزة في النظام، وفك gzip عبر zlib. لا حزمة
-       تطوير، فنربط الاسم الكامل للمكتبة المشتركة، ثم رابط التطوير، ثم soname
-       أقدم. وإن لم يوجد شيء منهما نبني بلا TLS وبلا gzip: يبقى http يعمل،
-       ويعطي https خطأً عربيًا يشرح التثبيت بدل رسالة مترجم غامضة. */
-    int ssl_flag = -1, ssl_z_flag = -1;
-    if (tbn_needs_ssl && !windows) {
-        ssl_flag = n;
-        argv[n++] = "-l:libssl.so.3";
-        argv[n++] = "-l:libcrypto.so.3";
-        if (!tbn_needs_zlib) {
-            ssl_z_flag = n;
-            argv[n++] = "-lz";
+    if (tbn_needs_threads) link_add(&used, "-pthread");
+    /* تعرف_النص: libtesseract بلا حزمة تطوير */
+    if (tbn_needs_tesseract) link_add_set(&used, LK_TESS.cands[0]);
+    /* شبكة: TLS عبر OpenSSL الجاهزة في النظام */
+    if (tbn_needs_ssl && !windows) link_add_set(&used, LK_SSL.cands[0]);
+    /* zlib في آخر القائمة: مكتبات أخرى قد تعتمد عليها. بي_دي_إف و صور و
+       تعرف_النص تحتاجها لفكّ PNG، والشبكة تحتاجها لفكّ gzip. */
+    bool zlib_from_ssl = tbn_needs_ssl && !windows && !tbn_needs_zlib;
+    if (tbn_needs_zlib || zlib_from_ssl) link_add_set(&used, LK_ZLIB.cands[0]);
+
+    int rc = link_run(argv, base_n, &used);
+    /* نسخة من خطأ أول محاولة: التحقق التالي يمرّ على المترجم فيمحو cc_err */
+    char link_err[sizeof cc_err];
+    memcpy(link_err, cc_err, sizeof link_err);
+    bool cc_gone = cc_missing;
+    const LinkLib *missing[4];
+    int nmissing = 0;
+
+    if (rc != 0 && !cc_gone) {
+        /* فشل الربط. نحلّ أعلام كل مكتبة وحدها ببرنامج تحقق مستقل: نعرف أي
+           مكتبة ناقصة بالضبط، ونصحّح العلم الخاطئ (اسم مشترك مقابل رابط
+           تطوير) بلا أن تمسّ تجربةُ مكتبةٍ علمَ مكتبة أخرى. */
+        char *const *sqlite_ok = NULL;
+        char *const *tess_ok = NULL;
+        char *const *ssl_ok = NULL;
+        char *const *zlib_ok = NULL;
+        bool no_tls = false;
+        if (tbn_needs_sqlite) {
+            sqlite_ok = link_resolve(&LK_SQLITE, argv, cc_n);
+            if (!sqlite_ok) missing[nmissing++] = &LK_SQLITE;
         }
-    }
-    argv[n] = NULL;
-    int rc = run_cc_quiet(argv);
-    if (rc != 0 && sqlite_flag >= 0 && !windows) {
-        argv[sqlite_flag] = "-lsqlite3"; /* توزيعة فيها رابط التطوير فقط */
-        rc = run_cc_quiet(argv);
-    }
-    if (rc != 0 && tess_flag >= 0 && !windows) {
-        argv[tess_flag] = "-l:libtesseract.so.5";
-        rc = run_cc_quiet(argv);
-        if (rc != 0) {
-            argv[tess_flag] = "-l:libtesseract.so.4";
-            rc = run_cc_quiet(argv);
+        if (tbn_needs_tesseract) {
+            tess_ok = link_resolve(&LK_TESS, argv, cc_n);
+            if (!tess_ok) missing[nmissing++] = &LK_TESS;
         }
-    }
-    if (rc != 0 && ssl_flag >= 0) {
-        /* توزيعة فيها رابط التطوير -lssl بدل الاسم الكامل */
-        argv[ssl_flag] = "-lssl";
-        argv[ssl_flag + 1] = "-lcrypto";
-        rc = run_cc_quiet(argv);
-    }
-    if (rc != 0 && ssl_flag >= 0) {
-        argv[ssl_flag] = "-l:libssl.so.1.1";
-        argv[ssl_flag + 1] = "-l:libcrypto.so.1.1";
-        rc = run_cc_quiet(argv);
-    }
-    if (rc != 0 && ssl_flag >= 0) {
-        /* بلا OpenSSL: نبني بلا TLS، وhttps يشرح السبب وقت التشغيل */
-        argv[ssl_flag] = "-DTBN_NO_TLS";
-        if (ssl_z_flag >= 0) argv[ssl_z_flag] = "-DTBN_NO_ZLIB";
-        rc = run_cc_quiet(argv);
+        if (tbn_needs_ssl && !windows) {
+            ssl_ok = link_resolve(&LK_SSL, argv, cc_n);
+            /* بلا OpenSSL: نبني بلا TLS، وhttps يشرح السبب وقت التشغيل */
+            if (!ssl_ok) no_tls = true;
+        }
+        if ((tbn_needs_zlib || zlib_from_ssl) && !no_tls) {
+            zlib_ok = link_resolve(&LK_ZLIB, argv, cc_n);
+            if (!zlib_ok) {
+                /* gzip في الشبكة يحتاج zlib: بلا zlib لا TLS أيضًا */
+                if (tbn_needs_zlib) missing[nmissing++] = &LK_ZLIB;
+                else no_tls = true;
+            }
+        }
+        if (nmissing == 0) {
+            LinkFlags fixed = {0};
+            if (no_tls) {
+                link_add(&fixed, "-DTBN_NO_TLS");
+                if (!tbn_needs_zlib) link_add(&fixed, "-DTBN_NO_ZLIB");
+            }
+            if (sqlite_ok) link_add_set(&fixed, sqlite_ok);
+            if (tbn_needs_threads) link_add(&fixed, "-pthread");
+            if (tess_ok) link_add_set(&fixed, tess_ok);
+            if (ssl_ok) link_add_set(&fixed, ssl_ok);
+            if (zlib_ok) link_add_set(&fixed, zlib_ok);
+            /* لا نعيد محاولة مطابقة لما فشل للتوّ */
+            if (!link_same(&fixed, &used)) rc = link_run(argv, base_n, &fixed);
+        }
     }
     if (!keep_c) remove(cpath);
     tibyan_arena_end(); /* تحرير كل ذاكرة الترجمة */
     if (rc != 0) {
         /* خطأ أدوات بناء لا خطأ في الكود: لا ننسبه إلى سطر في ملف المصدر */
+        if (!cc_err[0]) memcpy(cc_err, link_err, sizeof cc_err);
         if (windows)
             fprintf(stderr, "خطأ في بناء الملف التنفيذي من «%s»: فشل مترجم C لبناء نسخة Windows\nالإصلاح: ثبّت zig أو mingw-w64 أو مرّر --cc بمترجم مناسب\n", input);
-        else if (tess_flag >= 0)
-            fprintf(stderr, "خطأ في ملف «%s»، في السطر ١: مكتبة tesseract غير مثبتة أو غير قابلة للربط\nالإصلاح: ثبّتها (Ubuntu/Debian: sudo apt install libtesseract4 أو libtesseract5)، ثم نزّل ملف اللغة ara.traineddata إلى مجلد tessdata\n", input);
-        else if (cc_missing)
+        else if (nmissing > 0)
+            print_missing_libs(input, missing, nmissing);
+        else if (cc_gone)
             fprintf(stderr, "خطأ في بناء الملف التنفيذي من «%s»: مترجم C غير موجود\nالإصلاح: ثبّت cc أو gcc أو clang، أو مرّر --cc بمترجم موجود\n", input);
         else
             fprintf(stderr, "خطأ في بناء الملف التنفيذي من «%s»: مترجم C رفض بناء C المولّد\nالإصلاح: اقرأ ما قاله المترجم تحت، أو احفظ C المولّد بـ--emit-c وأرسله مع البلاغ\n", input);
-        if (!windows && !cc_missing) print_cc_err();
+        if (!windows && !cc_gone && nmissing == 0) print_cc_err();
         return 1;
     }
     return 0;
