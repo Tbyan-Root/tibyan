@@ -7,7 +7,7 @@
    ٣ مكتبات رسمية: رياضيات (٨ وحدات)، رسوميات، واجهات */
 static const char *LIBS[] = {
     "نظام", "ملفات", "نصوص", "مجموعات", "شبكة", "بيانات", "تشفير", "وقت", "حساب",
-    "رياضيات", "رسوميات", "واجهات", "ويب", "خادم", "تخزين", "قاعدة", "خيوط", NULL
+    "رياضيات", "رسوميات", "واجهات", "ويب", "خادم", "تخزين", "قاعدة", "خيوط", "بي_دي_إف", NULL
 };
 
 bool tibyan_is_stdlib(const char *name) {
@@ -109,6 +109,8 @@ static const Builtin BUILTINS[] = {
     B("قاعدة", "قاعدة_التغييرات", "tbn_db_changes", TY_INT, TY_INT),
     B("قاعدة", "قاعدة_خطأ", "tbn_db_error_of", TY_STRING, TY_INT),
     B0("قاعدة", "قاعدة_إصدار", "tbn_db_version", TY_STRING),
+    /* بي_دي_إف */
+    B("بي_دي_إف", "فك_ضغط", "tbn_flate_decode", TY_STRING, TY_STRING),
     /* خيوط */
     B("خيوط", "خيط_شغّل", "tbn_thread_spawn", TY_INT, TY_STRING),
     B("خيوط", "خيط_انتظر", "tbn_thread_join", TY_BOOL, TY_INT),

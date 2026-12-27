@@ -242,6 +242,8 @@ static int compile_tbn(const char *input, const char *output,
     }
     /* خيوط: pthread جزء من libc في لينكس وماك، والوسيط يفعّل تعريفاتها */
     if (tbn_needs_threads) argv[n++] = "-pthread";
+    /* بي_دي_إف: zlib الجاهزة لفك ضغط محتوى الصفحات */
+    if (tbn_needs_zlib) argv[n++] = "-lz";
     argv[n] = NULL;
     int rc = run_cc_quiet(argv);
     if (rc != 0 && sqlite_flag >= 0 && !windows) {
