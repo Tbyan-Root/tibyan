@@ -731,6 +731,35 @@ else
     echo "skip - pdf export test absent sample"
 fi
 
+
+# ٧) مرشحات الضغط الجديدة وعينات صغيرة تُولَّد ببايثون (تخطٍّ نظيف بلا بايثون)
+FIX="$TMP/fix"
+if command -v python3 >/dev/null 2>&1 && python3 tests/pdf_fixtures.py "$FIX" >/dev/null 2>&1; then
+    out="$(pdf_run "استورد \"بي_دي_إف\"
+متغير م: صحيح = افتح_مستند(\"$FIX/rl.pdf\")
+اطبع(نص_الصفحة(م، ١))")"
+    if printf '%s' "$out" | grep -q "RunLength filter works"; then
+        PASS=$((PASS+1)); echo "ok - pdf: RunLength filter decodes"
+    else FAIL=$((FAIL+1)); echo "FAIL - pdf RunLength (out=[$out])"; cat "$TMP/perr"; fi
+
+    out="$(pdf_run "استورد \"بي_دي_إف\"
+متغير م: صحيح = افتح_مستند(\"$FIX/table.pdf\")
+اطبع(نص_الصفحة(م، ١))")"
+    lines="$(printf '%s\n' "$out" | grep -c 'cell')"
+    if [ "$lines" = "2" ] && printf '%s' "$out" | grep -q "Right cell"; then
+        PASS=$((PASS+1)); echo "ok - pdf: table cells are separated into lines"
+    else FAIL=$((FAIL+1)); echo "FAIL - pdf table cells (out=[$out])"; cat "$TMP/perr"; fi
+
+    out="$(pdf_run "استورد \"بي_دي_إف\"
+متغير م: صحيح = افتح_مستند(\"$FIX/mixed.pdf\")
+اطبع(نص_الصفحة(م، ١))")"
+    if printf '%s' "$out" | grep -q "مب"; then
+        PASS=$((PASS+1)); echo "ok - pdf: mixed Arabic line comes out in logical order"
+    else FAIL=$((FAIL+1)); echo "FAIL - pdf mixed line (out=[$out])"; cat "$TMP/perr"; fi
+else
+    echo "skip - pdf filter/table fixtures (no python3)"
+fi
+
 echo "---"
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]

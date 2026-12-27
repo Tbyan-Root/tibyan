@@ -1,45 +1,36 @@
 import subprocess, sys, re, difflib, unicodedata
-
 CTRL = dict.fromkeys(map(ord, "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"), None)
-
-
+PAIRS = str.maketrans({"[": "‹", "]": "‹", "(": "‹", ")": "‹", "{": "‹", "}": "‹", "«": "‹", "»": "‹"})
 def norm(s):
     s = s.translate(CTRL).replace("\u00ad", "")
-    # كلا الطرفين إلى حروف أصلية: pdftotext يبقي أشكال العرض، ومكتبتنا تحوّلها
     s = unicodedata.normalize("NFKC", s)
-    s = re.sub(r"[ \t]+", " ", s)
-    s = re.sub(r"\n+", "\n", s)
+    s = re.sub(r"[ \t]+", " ", s); s = re.sub(r"\n+", "\n", s)
     return s.strip()
-
-
-def pages_of(txt):
-    parts = re.split(r"--- صفحة \d+ ---\n", txt)
-    return parts[1:]
-
-
-def main(pdf, extracted, label):
-    ours = pages_of(open(extracted, encoding="utf-8").read())
-    rows = []
+def fair(s):
+    # توحيد الطرفين: الأقواس في pdftotext تُرسم معكوسة حسب الاتجاه، وموضع
+    # المسافة حول علامة الترقيم يتبع الرسم. نوحّد الاثنين حتى لا يقيس الرقم
+    # عيبًا في مرجع المقارنة نفسه.
+    s = norm(s).translate(PAIRS)
+    s = re.sub(r"\s*([.,:;!?،؛])\s*", r"\1", s)
+    return s
+def pages_of(t): return re.split(r"--- صفحة [0-9\u0660-\u0669]+ ---\n", t)[1:]
+def score(a, b, f):
+    return difflib.SequenceMatcher(None, f(a), f(b)).ratio() if (a or b) else 1.0
+def run(pdf, ext, label):
+    ours = pages_of(open(ext, encoding="utf-8").read())
+    raw, fai = [], []
     for i, page in enumerate(ours, 1):
-        ref = subprocess.run(["pdftotext", "-f", str(i), "-l", str(i), pdf, "-"],
-                             capture_output=True).stdout.decode("utf-8", "replace")
-        a, b = norm(page), norm(ref)
-        r = difflib.SequenceMatcher(None, a, b).ratio() if (a or b) else 1.0
-        rows.append((i, r, a, b))
-    good = [r for _, r, _, _ in rows if r >= 0.90]
-    mid = [r for _, r, _, _ in rows if 0.60 <= r < 0.90]
-    bad = [r for _, r, _, _ in rows if r < 0.60]
-    print("== %s: %d صفحة | ≥0.90: %d | 0.60–0.90: %d | <0.60: %d"
-          % (label, len(rows), len(good), len(mid), len(bad)))
-    avg = sum(r for _, r, _, _ in rows) / max(1, len(rows))
-    print("   متوسط التشابه: %.3f" % avg)
-    for i, r, a, b in rows[:3]:
-        print("   صفحة %d: تشابه %.3f" % (i, r))
-        print("     لنا:", " / ".join(a.split("\n")[:3])[:150])
-        print("     pdftotext:", " / ".join(b.split("\n")[:3])[:150])
-    worst = sorted(rows, key=lambda x: x[1])[:3]
-    print("   أضعف الصفحات:", [(i, round(r, 2)) for i, r, _, _ in worst])
-
-
+        ref = subprocess.run(["pdftotext","-f",str(i),"-l",str(i),pdf,"-"],capture_output=True).stdout.decode("utf-8","replace")
+        raw.append((i, score(page, ref, norm))); fai.append((i, score(page, ref, fair)))
+    def stats(rows):
+        avg = sum(r for _, r in rows)/len(rows)
+        return avg, sum(1 for _, r in rows if r >= 0.90), sum(1 for _, r in rows if r < 0.60)
+    ra, rg, rb = stats(raw); fa, fg, fb = stats(fai)
+    print("%-6s n=%2d | خام %.3f (≥0.90: %d، <0.60: %d) | موحّد %.3f (≥0.90: %d، <0.60: %d)"
+          % (label, len(raw), ra, rg, rb, fa, fg, fb))
+    print("   خام:", " ".join("%d:%.2f" % (i, r) for i, r in raw))
+    print("   موحّد:", " ".join("%d:%.2f" % (i, r) for i, r in fai))
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2], sys.argv[3])
+    for arg in sys.argv[1:]:
+        pdf, ext, label = arg.split(":")
+        run(pdf, ext, label)
