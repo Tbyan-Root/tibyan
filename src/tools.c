@@ -766,14 +766,18 @@ static void ar_num(char *dst, size_t cap, size_t n) {
     while (k--) strncat(dst, d[tmp[k] - '0'], cap - strlen(dst) - 1);
 }
 /* تقرير بكل سطر سيغيّره المنسّق، دون إعادة كتابة الملف.
-   يعيد عدد الأسطر المختلفة. */
+   يعيد عدد الأسطر المختلفة. as_note: تقرير تنبيه لا فشل (يستعمله check)،
+   فصياغته تقول إن الصحة سليمة وإن الشكل وحده غير قياسي. */
 static int fmt_diff_report(const char *path, const char *src,
-                           const char *formatted) {
+                           const char *formatted, bool as_note) {
     if (strcmp(src, formatted) == 0) return 0;
     int diffs = 0;
     const char *a = src, *b = formatted;
     size_t line = 1;
-    fprintf(stderr, "المنسّق سيغيّر في «%s»:\n", path);
+    if (as_note)
+        fprintf(stderr, "تنبيه تنسيق في «%s» (لا يمنع النجاح، والشكل غير قياسي):\n", path);
+    else
+        fprintf(stderr, "المنسّق سيغيّر في «%s»:\n", path);
     while (*a || *b) {
         const char *ae = strchr(a, '\n'); if (!ae) ae = a + strlen(a);
         const char *be = strchr(b, '\n'); if (!be) be = b + strlen(b);
@@ -788,7 +792,11 @@ static int fmt_diff_report(const char *path, const char *src,
         line++;
         if (!*a && !*b) break;
     }
-    fprintf(stderr, "الإصلاح: شغّل tibyan fmt %s\n", path);
+    if (as_note)
+        fprintf(stderr, "لتنسيقه: tibyan fmt %s — وللبوابة في CI: tibyan fmt %s --check\n",
+                path, path);
+    else
+        fprintf(stderr, "الإصلاح: شغّل tibyan fmt %s\n", path);
     return diffs;
 }
 /* تنسيق نص في الذاكرة (خادم اللغة): يعيد نصًا منسّقًا بمخصص عادي
@@ -813,7 +821,7 @@ int tool_fmt_check_report(const char *path) {
     if (!fmt_scan(src, &l)) { ftok_free(&l); tibyan_xfree(src); return 0; }
     char *formatted = fmt_print(&l);
     ftok_free(&l);
-    int diffs = fmt_diff_report(path, src, formatted);
+    int diffs = fmt_diff_report(path, src, formatted, true);
     tibyan_xfree(formatted);
     tibyan_xfree(src);
     return diffs ? 1 : 0;
@@ -893,7 +901,7 @@ int tool_fmt(int argc, char **argv) {
     if (to_stdout) {
         fputs(formatted, stdout);
     } else if (check) {
-        if (fmt_diff_report(path, src, formatted)) rc = 1;
+        if (fmt_diff_report(path, src, formatted, false)) rc = 1;
     } else if (strcmp(src, formatted) != 0) {
         if (!write_file_raw(path, formatted)) {
             tool_error("تعذّر كتابة الملف المنسّق", "تأكد من صلاحيات الكتابة");

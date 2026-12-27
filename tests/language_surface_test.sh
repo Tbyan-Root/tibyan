@@ -919,6 +919,120 @@ else
     fail "emit-c writes complete C on success" ""
 fi
 
+echo "== وسائط البرنامج في run =="
+# كل ما بعد اسم الملف يذهب للبرنامج (وسائط() من نظام)، و-- يعيد بقية السطر
+# لخيارات المترجم، و-- قبل اسم الملف يُنهي الخيارات. هذه كانت عيبًا: run
+# كان يرفض أول وسيط للبرنامج كأنه خيار للمترجم.
+cat > "$TMP/وسائط.tbn" <<'EOF'
+استورد "نظام"
+استورد "مجموعات"
+متغير ق = وسائط()
+اعرض(طول_قائمة(ق))
+لكل ع في ق:
+    اعرض(ع)
+EOF
+run_echo() { # run_echo <name> <expected> <args...>
+    name="$1"; want="$2"; shift 2
+    out="$("$TIBYAN" run "$@" 2>"$TMP/err")"
+    if [ "$out" = "$want" ]; then pass "$name"; else
+        fail "$name" "(out=[$out] wanted=[$want])"; sed -n '1,2p' "$TMP/err"
+    fi
+}
+run_echo "run passes args after the file" "٢
+7
+مرحبا" "$TMP/وسائط.tbn" 7 مرحبا
+run_echo "run passes option-like args to the program" "٢
+-v
+--flag" "$TMP/وسائط.tbn" -v --flag
+run_echo "run takes compiler options before the file" "١
+a" --cc cc "$TMP/وسائط.tbn" a
+run_echo "run -- after the file returns to compiler options" "١
+x" "$TMP/وسائط.tbn" x -- --cc cc
+run_echo "run -- before the file ends options" "١
+-q" -- "$TMP/وسائط.tbn" -q
+run_echo "run without args passes none" "٠" "$TMP/وسائط.tbn"
+"$TIBYAN" run --nope "$TMP/وسائط.tbn" >/dev/null 2>"$TMP/err"
+if grep -q "خيار غير معروف" "$TMP/err" && grep -q "وسائط البرنامج" "$TMP/err"; then
+    pass "run names the bad compiler option and where program args go"
+else
+    fail "run names the bad compiler option" "([$(sed -n 1p "$TMP/err")])"
+fi
+
+echo "== check يقبل ما يقبله run =="
+# عيب: run يقبل الفاصلة اللاتينية واعرض(س)، وcheck كان يرفضهما. الآن check
+# بوابة صحة لا شكل، وبوابة الشكل fmt --check وحدها.
+printf '%s\n' 'دالة جمع(أ: صحيح، ب: صحيح) صحيح:' '    الراجع أ + ب' 'اعرض(جمع(1, 2))' > "$TMP/لين.tbn"
+out="$("$TIBYAN" run "$TMP/لين.tbn" 2>"$TMP/err")"
+if [ "$out" = "٣" ]; then pass "run accepts latin comma and parens"; else
+    fail "run accepts latin comma and parens" "([$out])"
+fi
+"$TIBYAN" check "$TMP/لين.tbn" >"$TMP/out" 2>"$TMP/err"
+if [ $? -eq 0 ] && grep -q "سليم" "$TMP/out"; then
+    pass "check accepts what run accepts (latin comma, parens)"
+else
+    fail "check accepts what run accepts" "(rc=$? out=[$(cat "$TMP/out")])"; sed -n '1,2p' "$TMP/err"
+fi
+if grep -q "تنبيه تنسيق" "$TMP/err"; then
+    pass "check still reports formatting as a non-fatal note"
+else
+    fail "check still reports formatting as a non-fatal note" "([$(sed -n 1p "$TMP/err")])"
+fi
+if "$TIBYAN" fmt "$TMP/لين.tbn" --check >/dev/null 2>&1; then
+    fail "fmt --check stays the formatting gate" "(unexpectedly clean)"
+else
+    pass "fmt --check stays the formatting gate"
+fi
+printf '%s\n' 'متغير س: صحيح = "نص"' > "$TMP/خطأ_نوع.tbn"
+if "$TIBYAN" check "$TMP/خطأ_نوع.tbn" >/dev/null 2>"$TMP/err"; then
+    fail "check still fails on a type error" "(exit 0)"
+elif grep -q "لا يناسب" "$TMP/err"; then
+    pass "check still fails on a type error"
+else
+    fail "check still fails on a type error" "([$(sed -n 1p "$TMP/err")])"
+fi
+
+echo "== رسالة اسم التعداد كنوع =="
+printf '%s\n' 'خيارات فصل:' '    صيف' '    شتاء' 'متغير ف: فصل = صيف' > "$TMP/تعداد_كنوع.tbn"
+"$TIBYAN" run "$TMP/تعداد_كنوع.tbn" >/dev/null 2>"$TMP/err"
+if grep -q "اسم تعداد لا نوع" "$TMP/err" && grep -q "«فصل»" "$TMP/err"; then
+    pass "enum name as type says it is an enum, and names it"
+else
+    fail "enum name as type says it is an enum" "([$(sed -n 1p "$TMP/err")])"
+fi
+printf '%s\n' 'خيارات فصل:' '    صيف' 'ثابت ف: فصل = صيف' > "$TMP/تعداد_ثابت.tbn"
+"$TIBYAN" run "$TMP/تعداد_ثابت.tbn" >/dev/null 2>"$TMP/err"
+if grep -q "«فصل» اسم تعداد لا نوع" "$TMP/err"; then
+    pass "enum name as const type says it is an enum"
+else
+    fail "enum name as const type says it is an enum" "([$(sed -n 1p "$TMP/err")])"
+fi
+printf '%s\n' 'متغير ف: لا_يوجد = ١' 'اعرض(ف)' > "$TMP/نوع_مجهول.tbn"
+"$TIBYAN" run "$TMP/نوع_مجهول.tbn" >/dev/null 2>"$TMP/err"
+if grep -q "النوع غير معرّف: لا_يوجد" "$TMP/err"; then
+    pass "unknown type name is reported as an undefined type, named"
+else
+    fail "unknown type name is reported as undefined" "([$(sed -n 1p "$TMP/err")])"
+fi
+
+echo "== حد_عمق_النداء: المعامل إلزامي والتوثيق يطابق الواقع =="
+printf '%s\n' 'اعرض(حد_عمق_النداء())' > "$TMP/عمق0.tbn"
+"$TIBYAN" run "$TMP/عمق0.tbn" >/dev/null 2>"$TMP/err"
+if grep -q "تتوقع 1 معاملًا" "$TMP/err"; then
+    pass "حد_عمق_النداء without an argument is rejected"
+else
+    fail "حد_عمق_النداء without an argument is rejected" "([$(sed -n 1p "$TMP/err")])"
+fi
+printf '%s\n' 'اعرض(حد_عمق_النداء(٥٠٠٠))' > "$TMP/عمق1.tbn"
+out="$("$TIBYAN" run "$TMP/عمق1.tbn" 2>"$TMP/err")"
+if [ "$out" = "٢٠٤٨" ]; then pass "حد_عمق_النداء returns the previous limit"; else
+    fail "حد_عمق_النداء returns the previous limit" "([$out])"
+fi
+if grep -q "المعامل إلزامي" "$REPO/دليل/الأساسيات.md" &&    ! grep -q "وبدون معامل يُرجع القيمة الحالية" "$REPO/دليل/الأساسيات.md"; then
+    pass "دليل/الأساسيات.md matches the real behaviour of حد_عمق_النداء"
+else
+    fail "دليل/الأساسيات.md matches the real behaviour of حد_عمق_النداء" ""
+fi
+
 echo "== install.sh من مسار ==="
 if [ -f "$REPO/install.sh" ]; then
     rm -rf "$TMP/prefix"

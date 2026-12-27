@@ -37,9 +37,9 @@ static void usage(void) {
     puts("تبيان - لغة برمجة عربية أصلية");
     puts("الاستخدام:");
     puts("  tibyan build <ملف.tbn> -o <الناتج> [--cc <مترجم>] [--target linux|windows] [--emit-c <ملف.c>]");
-    puts("  tibyan run <ملف.tbn> [--cc <مترجم>]");
+    puts("  tibyan run <ملف.tbn> [وسائط البرنامج...] [-- خيارات المترجم]");
     puts("  tibyan edit <ملف.tbn>                  محرر RTL بهامش أيمن وأدلة مسافة");
-    puts("  tibyan check <ملف.tbn>                 فحص + تقرير مواضع التنسيق");
+    puts("  tibyan check <ملف.tbn>                 فحص النحو والأنواع، وتنبيه تنسيق بلا فشل");
     puts("  tibyan bench <ملف.tbn> [مرات]");
     puts("  tibyan fmt [--from-braces] <ملف.tbn> [--check|--stdout]   منسّق إجباري");
     puts("  tibyan doc <مجلد> -o <مرجع.md>           مرجع من تعليقات ###");
@@ -434,9 +434,12 @@ int main(int argc, char **argv) {
         Program *prog = load_program(argv[2]);
         typecheck_program(prog);
         tibyan_arena_end();
-        /* المنسّق إجباري: check يبلّغ عن كل موضع سيغيّره دون كتابة */
-        if (tool_fmt_check_report(argv[2]) != 0) return 1;
+        /* check بوابة صحة لا بوابة شكل: ما يترجم ويصحّ أنواعه سليم حتى لو
+           كان المنسّق سيغيّره، لأن المنسّق له بوابته «fmt --check». وإلا رفض
+           check ملفًا يقبله run (فاصلة لاتينية، اعرض(س)) فتناقض الأمران. */
         printf("سليم: %s\n", argv[2]);
+        fflush(stdout); /* الحكم أولًا، ثم التنبيه، حتى مع إعادة توجيه المخرجات */
+        tool_fmt_check_report(argv[2]);
         return 0;
     }
     if (strcmp(argv[1], "bench") == 0) {
@@ -534,18 +537,57 @@ int main(int argc, char **argv) {
     }
     bool is_run = strcmp(argv[1], "run") == 0;
     const char *input = NULL, *output = NULL, *cc = NULL, *target = NULL, *emit_c = NULL;
-    for (int i = 2; i < argc; i++) {
-        if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) output = argv[++i];
-        else if (strcmp(argv[i], "--cc") == 0 && i + 1 < argc) cc = argv[++i];
-        else if (strcmp(argv[i], "--target") == 0 && i + 1 < argc) target = argv[++i];
-        else if (strcmp(argv[i], "--emit-c") == 0 && i + 1 < argc) emit_c = argv[++i];
-        else if (argv[i][0] != '-' && !input) input = argv[i];
-        else {
-            fprintf(stderr, "خطأ: خيار غير معروف: %s\nالإصلاح: راجع tibyan --help\n", argv[i]);
-            return 1;
+    /* وسائط البرنامج في run: كل ما بعد اسم الملف، كما في python س.py أ ب.
+       خيارات المترجم تُكتب قبل الملف، و`--` يقلب السطر بين المنطقتين:
+       قبل الملف يُنهي الخيارات (فيُقرأ التالي اسم ملف)، وبعده يعيد بقية
+       السطر لخيارات المترجم. */
+    char **prog_args = NULL;
+    int prog_argc = 0;
+    if (is_run) {
+        enum { RS_OPTS, RS_FILE, RS_ARGS } rs = RS_OPTS;
+        prog_args = calloc((size_t)argc + 1, sizeof *prog_args);
+        if (!prog_args) { fprintf(stderr, "خطأ: نفدت الذاكرة\n"); return 1; }
+        for (int i = 2; i < argc; i++) {
+            const char *a = argv[i];
+            if (rs == RS_ARGS) {
+                if (strcmp(a, "--") == 0) rs = RS_OPTS;
+                else prog_args[prog_argc++] = argv[i];
+                continue;
+            }
+            if (strcmp(a, "--") == 0) {
+                if (rs == RS_OPTS) { rs = RS_FILE; continue; }
+                fprintf(stderr, "خطأ: -- بلا اسم ملف بعده\nالإصلاح: اكتب: tibyan run -- ملف.tbn\n");
+                free(prog_args);
+                return 1;
+            }
+            if (rs == RS_OPTS) {
+                if (strcmp(a, "--cc") == 0 && i + 1 < argc) { cc = argv[++i]; continue; }
+                if (strcmp(a, "--target") == 0 && i + 1 < argc) { target = argv[++i]; continue; }
+                if (strcmp(a, "--emit-c") == 0 && i + 1 < argc) { emit_c = argv[++i]; continue; }
+                if (a[0] == '-' && a[1]) {
+                    fprintf(stderr, "خطأ: خيار غير معروف: %s\nالإصلاح: راجع tibyan --help؛ ووسائط البرنامج تُكتب بعد اسم الملف\n", a);
+                    free(prog_args);
+                    return 1;
+                }
+            }
+            input = a;
+            rs = RS_ARGS;
+        }
+        prog_args[prog_argc] = NULL;
+    } else {
+        for (int i = 2; i < argc; i++) {
+            if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) output = argv[++i];
+            else if (strcmp(argv[i], "--cc") == 0 && i + 1 < argc) cc = argv[++i];
+            else if (strcmp(argv[i], "--target") == 0 && i + 1 < argc) target = argv[++i];
+            else if (strcmp(argv[i], "--emit-c") == 0 && i + 1 < argc) emit_c = argv[++i];
+            else if (argv[i][0] != '-' && !input) input = argv[i];
+            else {
+                fprintf(stderr, "خطأ: خيار غير معروف: %s\nالإصلاح: راجع tibyan --help\n", argv[i]);
+                return 1;
+            }
         }
     }
-    if (!input) { usage(); return 1; }
+    if (!input) { free(prog_args); usage(); return 1; }
     if (!has_suffix(input, ".tbn"))
         fprintf(stderr, "تنبيه: يُفضّل أن ينتهي ملف تبيان بـ .tbn\n");
     if (is_run) {
@@ -556,9 +598,14 @@ int main(int argc, char **argv) {
         snprintf(tmpbin, sizeof tmpbin, "/tmp/tibyan-run-%ld", (long)getpid());
 #endif
         int rc = compile_tbn(input, tmpbin, cc, NULL, emit_c);
-        if (rc != 0) return rc;
-        char *run_argv_arr[] = {tmpbin, NULL};
-        rc = run_argv(run_argv_arr);
+        if (rc != 0) { free(prog_args); return rc; }
+        char **run_arr = calloc((size_t)prog_argc + 2, sizeof *run_arr);
+        if (!run_arr) { remove(tmpbin); free(prog_args); return 1; }
+        run_arr[0] = tmpbin;
+        for (int i = 0; i < prog_argc; i++) run_arr[i + 1] = prog_args[i];
+        rc = run_argv(run_arr);
+        free(run_arr);
+        free(prog_args);
         remove(tmpbin);
         return rc < 0 ? 1 : rc;
     }
