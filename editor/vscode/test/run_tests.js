@@ -252,7 +252,18 @@ function testCCompilerWarning() {
 
 async function main() {
     const manifest = JSON.parse(fs.readFileSync(path.join(EXT_ROOT, 'package.json'), 'utf8'));
-    ok('إصدار الإضافة 0.1.2', manifest.version === '0.1.2', manifest.version);
+    // الإصدار ليس رقمًا مثبّتًا في الاختبار: يُقارن بأحدث حزمة vsix في المجلد،
+    // فاختبارٌ يبقى معناه بعد كل رفع، ويفشل إن رُفع البيان ولم تُعد الحزمة.
+    const newestVsix = (() => {
+        const files = fs.readdirSync(EXT_ROOT).filter((f) => /^tibyan-\d+\.\d+\.\d+\.vsix$/.test(f));
+        if (!files.length) return null;
+        const parts = (f) => f.slice('tibyan-'.length, -'.vsix'.length).split('.').map(Number);
+        const cmp = (a, b) => { const pa = parts(a), pb = parts(b); for (let i = 0; i < 3; i++) { if (pa[i] !== pb[i]) return pa[i] - pb[i]; } return 0; };
+        return parts(files.sort(cmp)[files.length - 1]).join('.');
+    })();
+    ok('إصدار الإضافة يطابق أحدث vsix', newestVsix !== null && manifest.version === newestVsix,
+        manifest.version + ' / ' + newestVsix);
+    ok('إصدار الإضافة رقم صحيح x.y.z', /^\d+\.\d+\.\d+$/.test(manifest.version), manifest.version);
     const assets = path.join(EXT_ROOT, 'assets');
     ok('assets فيه AGENTS.md', fs.existsSync(path.join(assets, 'AGENTS.md')));
     ok('assets فيه مرجع-الدوال.md', fs.existsSync(path.join(assets, 'مرجع-الدوال.md')));
