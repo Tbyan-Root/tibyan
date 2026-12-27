@@ -494,10 +494,17 @@ static Expr *parse_bitand(Parser *p) {
     static const char *o[] = {"&"};
     return parse_binary_level(p, parse_eq, k, o, 1);
 }
+/* ^^ أو الحصرية: بين & و | كما في C (حيث ^ هناك)، ولأن ^ في تبيان
+   هو الأس فقد أخذت ^^ مكانها في جدول الأسبقية. */
+static Expr *parse_bitxor(Parser *p) {
+    static const TokenKind k[] = {TK_XOR};
+    static const char *o[] = {"^^"};
+    return parse_binary_level(p, parse_bitand, k, o, 1);
+}
 static Expr *parse_bitor(Parser *p) {
     static const TokenKind k[] = {TK_PIPE};
     static const char *o[] = {"|"};
-    return parse_binary_level(p, parse_bitand, k, o, 1);
+    return parse_binary_level(p, parse_bitxor, k, o, 1);
 }
 static Expr *parse_eq(Parser *p) {
     static const TokenKind k[] = {TK_EQ, TK_NE};

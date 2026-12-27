@@ -22,6 +22,7 @@ import glob
 import io
 import os
 import re
+import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -137,6 +138,15 @@ def load_doc_descriptions():
 
 # وصف مختصر لأسماء لم يصفها الدليل بعد. كل واحد منها جُرّب بالتشغيل قبل كتابته،
 # والتوقيع المعروض في الجدول يبقى من المصدر لا من هنا.
+EXTRA_DESC = {
+    'أنشئ_مجلد': 'ينشئ مجلدًا (ومساره الأب) ويُرجع صح عند النجاح.',
+    'قائمة_ملفات': 'أسماء الملفات والمجلدات داخل مجلد، بلا مسارات.',
+    'صف_واحد': 'أول صف من الاستعلام قاموسًا، أو `عدم` لو لا نتيجة.',
+    'جيسون_تحليل': 'يحوّل نص JSON إلى قاموس أو قائمة أو رقم أو نص.',
+    'جيسون_توليد': 'يحوّل أي قيمة إلى نص JSON بأرقام غربية صالحة.',
+    'طول_بايتات': 'عدد بايتات النص في UTF-8 (الحرف العربي بايتان)، للشبكة والملفات.',
+}
+
 EXTRA_DESC = {
     'أنشئ_مجلد': 'ينشئ مجلدًا (ومساره الأب) ويُرجع صح عند النجاح.',
     'قائمة_ملفات': 'أسماء الملفات والمجلدات داخل مجلد، بلا مسارات.',
@@ -325,10 +335,272 @@ def render_types():
     return '\n'.join(out), len(seen)
 
 
+
+# ---------------------------------------------------------------- المصدر: المكتبات
+
+# ترتيب عرض المكتبات في الدليل: الأساسيات أولًا، ثم الشبكة، ثم البيانات،
+# ثم ما يحتاج خدمة خارجية. المكتبة التي ليست هنا تفشل (لا مكتبة بلا شرح).
+LIB_ORDER = [
+    'نظام', 'ملفات', 'نصوص', 'بايتات', 'مجموعات', 'بيانات', 'تشفير', 'وقت', 'حساب',
+    'رياضيات', 'رسوميات', 'صور', 'واجهات', 'بي_دي_إف', 'تعرف_النص',
+    'قاعدة', 'تخزين', 'خيوط', 'اختبار',
+    'شبكة', 'خادم', 'ويب', 'مقبس_ويب', 'متعدد_الأجزاء', 'توجيه', 'كوكيز', 'جلسات', 'ملفات_ثابتة',
+]
+
+
+def all_functions():
+    """اسم الدالة ← (المكتبة، النوع الراجع، أنواع المعاملات) من المصدر كله."""
+    out = {}
+    for src in (load_tibyan_libs(), load_builtins()):
+        for name, val in src.items():
+            out.setdefault(name, val)
+    return out
+
+
+def libs_in_source():
+    """المكتبات كما يعرفها المترجم: LIBS في stdlib.c زائد كل ملف في src/lib."""
+    src = io.open('src/stdlib.c', encoding='utf-8').read()
+    m = re.search(r'static const char \*LIBS\[\] = \{(.*?)\};', src, re.S)
+    libs = re.findall(r'"([^"]+)"', m.group(1))
+    for path in sorted(glob.glob('src/lib/*.tbn')):
+        name = os.path.basename(path)[:-4]
+        if name not in libs:
+            libs.append(name)
+    return libs
+
+
+def lib_functions(fns):
+    per = {}
+    for name, (lib, ret, params) in fns.items():
+        per.setdefault(lib, []).append((name, ret, params))
+    for lib in per:
+        per[lib].sort(key=lambda r: r[0])
+    return per
+
+
+# ---------------------------------------------------------------- تنفيذ الأمثلة
+
+TIBYAN = './tibyan'
+EXAMPLE_DIR = '/tmp/تبيان-agents'
+
+
+def run_example(code, mode):
+    """يترجم المثال (ويشغّله إن كان mode=run) ويرجع مخرجاته.
+
+    الهدف: لا يصل إلى الدليل مثال لم يُترجم في هذه النسخة من اللغة. فإن
+    كسرنا اللغة لاحقًا يفشل التوليد بدل أن يُكتب مثال لا يعمل.
+    """
+    if not os.path.exists(TIBYAN):
+        raise SystemExit('FAIL - لا يوجد %s: ابنِ المترجم أولًا (make) ثم أعد التوليد' % TIBYAN)
+    os.makedirs(EXAMPLE_DIR, exist_ok=True)
+    path = os.path.join(EXAMPLE_DIR, 'مثال.tbn')
+    io.open(path, 'w', encoding='utf-8').write(code.rstrip() + '\n')
+    # check لا يكفي هنا: هو يرفض أيضًا ما يخالف تنسيق المنسّق. البناء يفحص
+    # النحو والأنواع ويولّد C ويبنيه، وهو ما نريد إثباته للمثال.
+    cmd = [TIBYAN, 'run', path] if mode == 'run' else [TIBYAN, 'build', path, '-o', path + '.bin']
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit('FAIL - مثال لا يعمل (%s):\n%s\n--- المثال ---\n%s'
+                         % (mode, (r.stderr or r.stdout).strip()[:1200], code))
+    return r.stdout.rstrip('\n') if mode == 'run' else ''
+
+
+def run_failing(code, want):
+    """يتأكد أن الكود يفشل بالرسالة المتوقعة، وإلا فشل التوليد."""
+    if not os.path.exists(TIBYAN):
+        raise SystemExit('FAIL - لا يوجد %s: ابنِ المترجم أولًا (make)' % TIBYAN)
+    os.makedirs(EXAMPLE_DIR, exist_ok=True)
+    path = os.path.join(EXAMPLE_DIR, 'خطأ.tbn')
+    io.open(path, 'w', encoding='utf-8').write(code.rstrip() + '\n')
+    r = subprocess.run([TIBYAN, 'run', path], capture_output=True, text=True)
+    msg = (r.stderr or '') + (r.stdout or '')
+    if r.returncode == 0 or want not in msg:
+        raise SystemExit('FAIL - مثال الخطأ لم يفشل بالرسالة المتوقعة «%s»:\n%s\n--- الكود ---\n%s'
+                         % (want, msg.strip()[:800], code))
+    first = msg.strip().split('\n')[0]
+    # مسار الملف المؤقت يخص التوليد لا القارئ
+    first = first.replace(path, 'برنامج.tbn')
+    return first
+
+
+def check_names(text, fns, keywords, extra=()):
+    """كل نداء دالة مذكور في النص موجود في المصدر أو معرّف داخل المثال."""
+    known = set(fns) | set(keywords) | set(extra)
+    for name in re.findall(r'`([^`\s()]+)\(', text):
+        if name not in known:
+            raise SystemExit('FAIL - اسم دالة في الشرح ليس في المصدر: %s' % name)
+
+
+# ---------------------------------------------------------------- التوليد: المكتبات
+
+def render_libraries():
+    import agents_guide
+    fns = all_functions()
+    per = lib_functions(fns)
+    libs = libs_in_source()
+    guide = agents_guide.LIB_GUIDE
+    missing = [l for l in libs if l not in guide]
+    extra = [l for l in guide if l not in libs]
+    if missing or extra:
+        raise SystemExit('FAIL - مكتبات بلا شرح: %s / شرح بلا مكتبة: %s'
+                         % ('، '.join(missing), '، '.join(extra)))
+    order = [l for l in LIB_ORDER if l in libs] + [l for l in libs if l not in LIB_ORDER]
+    kws = [k for k, _kind, _ty in load_keywords()]
+
+    blocks = []
+    for lib in order:
+        rows = per.get(lib, [])
+        g = guide[lib]
+        head = '### مكتبة «%s» — %d دالة' % (lib, len(rows))
+        lines = [head, '', '**متى تستعملها:** ' + g['when'], '',
+                 '**أهم دالة فيها:** `%s`.' % g['key'], '',
+                 'الاستيراد: `استورد "%s"`. كل دالة تحتها تحتاجه، وإلا فشل الترجمة برسالة تسمّي الوحدة.' % lib, '']
+        out = run_example(g['code'], g['mode'])
+        lines.append('```tibyan')
+        lines.append(g['code'].strip())
+        lines.append('```')
+        if g['mode'] == 'run':
+            lines.append('```')
+            lines.append(out if out else '(لا مخرجات)')
+            lines.append('```')
+        else:
+            lines.append('_هذا المثال يُترجم ويُفحص عند توليد هذا الملف، ولا يُشغَّل هنا لأنه يحتاج منفذًا أو خدمة خارجية._')
+        lines.append('')
+        lines.append('| الدالة | ترجع |')
+        lines.append('|---|---|')
+        for name, ret, params in rows:
+            lines.append('| `%s(%s)` | %s |' % (name, '، '.join(params), ret))
+        lines.append('')
+        text = '\n'.join(lines)
+        check_names(text, fns, kws)
+        blocks.append(text)
+    return '\n'.join(blocks), len(order), sum(len(v) for v in per.values())
+
+
+
+# شرح كل أمر: مفتاحه الكلمة الأولى بعد tibyan. الأمر الجديد في main.c بلا
+# شرح هنا يفشل التوليد، فلا يبقى أمر في الدليل بلا بيان.
+CMD_DESC = {
+    'build': 'يترجم إلى C ثم يبني ملفًا تنفيذيًا. يحتاج مترجم C.',
+    'run': 'يترجم ويشغّل في خطوة. يحتاج مترجم C.',
+    'edit': 'محرر طرفي عربي من اليمين إلى اليسار.',
+    'check': 'فحص النحو والأنواع وتقرير مواضع التنسيق، بلا بناء. لا يحتاج مترجم C.',
+    'bench': 'يقيس زمن التشغيل بعدة مرات.',
+    'fmt': 'المنسّق: يصلح البادئة والفاصلة والأقواس بلا تغيير المعنى.',
+    'doc': 'يولّد مرجعًا من تعليقات ### في الكود.',
+    'watch': 'يعيد البناء والتشغيل عند حفظ الملف.',
+    'repl': 'جلسة تفاعلية.',
+    'lsp': 'خادم لغة JSON-RPC على stdio للمحررات.',
+    'test': 'يشغّل ملفات *.اختبار.tbn ويطبع تقريرًا عربيًا.',
+    'init': 'ينشئ بيان حزمة تبيان.حزمة.',
+    'add': 'يجلب اعتمادًا من git إلى مكتبات/ ويثبّت التزامه وترخيصه.',
+    'update': 'يعيد حلّ اعتماد مثبّت ويحدّثه.',
+    'remove': 'يحذف اعتمادًا من البيان ومن مكتبات/.',
+    'list': 'يعرض الاعتماديات المثبتة.',
+    'search': 'يبحث في فهرس الحزم المنسّق بلا خادم.',
+    'vendor': 'يورّد الاعتماديات داخل المشروع بلا .git.',
+    'check-license': 'يفشل عند غياب ترخيص المشروع أو أي اعتماد.',
+    '--help': 'يطبع الاستخدام.',
+}
+
+# ---------------------------------------------------------------- التوليد: أوامر المترجم
+
+def render_commands():
+    src = io.open('src/main.c', encoding='utf-8').read()
+    cmds = []
+    for m in re.finditer(r'puts\("  (tibyan [^"]*)"\);', src):
+        line = m.group(1).replace('\\"', '"')
+        cmds.append(re.sub(r' {2,}', ' ', line).strip())
+    if len(cmds) < 8:
+        raise SystemExit('FAIL - لم أجد أوامر المترجم في src/main.c (وجدت %d)' % len(cmds))
+    lines = ['| الأمر | ما يفعله |', '|---|---|']
+    for c in cmds:
+        word = c.split()[1] if len(c.split()) > 1 else c
+        if word not in CMD_DESC:
+            raise SystemExit('FAIL - أمر بلا شرح في CMD_DESC: %s' % c)
+        lines.append('| `%s` | %s |' % (c, CMD_DESC[word]))
+    return '\n'.join(lines), len(cmds)
+
+
+def render_rules(fns):
+    """قواعد اللغة: كل قاعدة بمثال يُترجم (ويُشغَّل إن أمكن) عند التوليد."""
+    import agents_text
+    kws = [k for k, _kind, _ty in load_keywords()]
+    out = []
+    for title, text, code, mode in agents_text.RULES:
+        out.append('### ' + title)
+        out.append(text)
+        out.append('')
+        res = run_example(code, mode)
+        out.append('```tibyan')
+        out.append(code.strip())
+        out.append('```')
+        if mode == 'run' and res:
+            out.append('```')
+            out.append(res)
+            out.append('```')
+        out.append('')
+        check_names(text + '\n' + code, fns, kws)
+    return '\n'.join(out), len(agents_text.RULES)
+
+
+def render_traps(fns):
+    """الأخطاء الشائعة: كل واحد بمثال فاشل جُرّب أن يفشل بهذه الرسالة."""
+    import agents_text
+    kws = [k for k, _kind, _ty in load_keywords()]
+    out = []
+    for title, wrong, want, fix, right in agents_text.TRAPS:
+        msg = run_failing(wrong, want)
+        if right:
+            run_example(right, 'run' if right.startswith('#!run\n') is False else 'run')
+        out.append('**%s**' % title)
+        out.append('')
+        out.append('```tibyan')
+        out.append(wrong.strip())
+        out.append('```')
+        out.append('الخطأ: `%s`' % msg)
+        out.append('')
+        out.append('الصواب: %s' % fix)
+        out.append('')
+        check_names(wrong + '\n' + fix, fns, kws)
+    return '\n'.join(out), len(agents_text.TRAPS)
+
+
+def render_recipes(fns):
+    """وصفات: مهمة شائعة كاملة، يُترجم مثالها ويُشغَّل إن أمكن."""
+    import agents_text
+    kws = [k for k, _kind, _ty in load_keywords()]
+    out = []
+    for title, text, code, mode in agents_text.RECIPES:
+        res = run_example(code, mode)
+        out.append('### ' + title)
+        out.append(text)
+        out.append('')
+        out.append('```tibyan')
+        out.append(code.strip())
+        out.append('```')
+        if mode == 'run' and res:
+            out.append('```')
+            out.append(res)
+            out.append('```')
+        out.append('')
+        check_names(text + '\n' + code, fns, kws)
+    return '\n'.join(out), len(agents_text.RECIPES)
+
+
 def build():
     words, nwords, nkinds = render_words()
     types, ntypes = render_types()
     funcs, nfuncs = render_functions()
+    libs, nlibs, nlibfns = render_libraries()
+    cmds, ncmds = render_commands()
+    fns = all_functions()
+    rules, nrules = render_rules(fns)
+    traps, ntraps = render_traps(fns)
+    recipes, nrecipes = render_recipes(fns)
+    stats = dict(words=nwords, kinds=nkinds, types=ntypes, funcs=nfuncs,
+                 libs=nlibs, libfns=nlibfns, cmds=ncmds, rules=nrules,
+                 traps=ntraps, recipes=nrecipes)
     blocks = [
         BEGIN,
         '## ٢. الكلمات المحجوزة (%d كلمة، %d معنى)' % (nwords, nkinds),
@@ -364,13 +636,48 @@ def build():
         '',
         funcs,
         '',
+        '## ٥. كل مكتبات اللغة ودوالها (%d مكتبة، %d دالة)' % (nlibs, nlibfns),
+        '',
+        'هذا القسم كامل: كل مكتبة في اللغة، بكل دوالها وتوقيعاتها من المصدر نفسه.',
+        'كل مثال تحته جُرّب في هذه النسخة: تشغيلًا إن كان لا يحتاج خدمة خارجية، وفحصًا إن احتاج.',
+        'لا تبحث عن دالة خارج هذا القسم: إن لم تكن هنا فهي غير موجودة.',
+        '',
+        libs,
+        '',
+        '## ٦. أوامر المترجم',
+        '',
+        'المترجم أداة واحدة اسمها `tibyan`. هذه أوامرها كما تطبعها `tibyan --help` نفسها:',
+        '',
+        cmds,
+        '',
+        '- `run` و`build` يحتاجان مترجم C (`cc` أو `gcc` أو `clang`) لأنهما يترجمان إلى C ثم يبنيانه.',
+        '  لا يوجد تفسير مباشر: إن لم يكن المترجم مثبتًا فالخطأ يسمّيه ويطلب تثبيته أو `--cc`.',
+        '- `check` و`fmt` و`doc` و`lsp` لا تحتاج مترجم C.',
+        '- `--cc <مترجم>` يختار مترجم C غير الافتراضي، و`--target windows` يبني لويندوز عبر mingw أو zig.',
+        '- `--emit-c <ملف.c>` يحفظ C المولّد لقراءته عند تشخيص خطأ بناء.',
+        '- `tibyan test [مجلد]` يشغّل ملفات `*.اختبار.tbn` ويطبع تقريرًا عربيًا.',
+        '',
+        '## ٧. قواعد اللغة كاملة',
+        '',
+        'كل قاعدة هنا بمثال جرى تشغيله عند توليد هذا الملف، فما تراه يعمل الآن.',
+        '',
+        rules,
+        '',
+        '## ٨. الأخطاء الشائعة — كل واحد منها جُرّب وفشل بالرسالة المكتوبة',
+        '',
+        traps,
+        '',
+        '## ٩. وصفات: مهمة كاملة جاهزة',
+        '',
+        recipes,
+        '',
         END,
     ]
-    return '\n'.join(blocks), nwords, ntypes, nfuncs
+    return '\n'.join(blocks), stats
 
 
 def main():
-    text, nwords, ntypes, nfuncs = build()
+    text, stats = build()
     check = '--check' in sys.argv[1:]
 
     if not os.path.exists(DOC):
@@ -382,13 +689,22 @@ def main():
     _old, tail = rest.split(END, 1)
     fresh = head + text + tail
 
+    summary = ('%d كلمة محجوزة، %d نوعًا، %d دالة في الجدول المختصر، %d مكتبة فيها %d دالة، '
+               '%d أمر مترجم، %d قاعدة لغة، %d خطأ شائع، %d وصفة'
+               % (stats['words'], stats['types'], stats['funcs'], stats['libs'], stats['libfns'],
+                  stats['cmds'], stats['rules'], stats['traps'], stats['recipes']))
+
     if check:
         problems = []
         if fresh != current:
             problems.append('AGENTS.md لا يطابق المصدر: شغّل python3 tools/gen_agents_md.py')
-        rows = re.findall(r'^\| `([^`(]+)\(', current, re.M)
-        if len(rows) != len(set(rows)):
-            problems.append('أسماء مكرّرة في جدول الدوال')
+        # التكرار ممنوع في جدول «أهم الدوال» وحده؛ الجداول الكاملة تكرر
+        # الدالة عمدًا لأن الدالة قد تكون في أكثر من مكتبة (نوم ونوم_وقت).
+        if '## ٤.' in current and '## ٥.' in current:
+            brief = current.split('## ٤.', 1)[1].split('## ٥.', 1)[0]
+            rows = re.findall(r'^\| `([^`(]+)\(', brief, re.M)
+            if len(rows) != len(set(rows)):
+                problems.append('أسماء مكرّرة في جدول أهم الدوال')
         if not os.path.exists(COPY):
             problems.append('نسخة إضافة VS Code غير موجودة: %s' % COPY)
         elif io.open(COPY, encoding='utf-8').read() != current:
@@ -399,8 +715,7 @@ def main():
             print('---')
             print('passed: 0, failed: %d' % len(problems))
             return 1
-        print('ok - AGENTS.md مطابق للمصدر (%d كلمة محجوزة، %d نوعًا، %d دالة)، '
-              'ونسخة VS Code مطابقة' % (nwords, ntypes, nfuncs))
+        print('ok - AGENTS.md مطابق للمصدر (%s)، ونسخة VS Code مطابقة' % summary)
         print('---')
         print('passed: 1, failed: 0')
         return 0
@@ -408,8 +723,7 @@ def main():
     io.open(DOC, 'w', encoding='utf-8').write(fresh)
     os.makedirs(os.path.dirname(COPY), exist_ok=True)
     io.open(COPY, 'w', encoding='utf-8').write(fresh)
-    print('كُتب %s و%s: %d كلمة محجوزة، %d نوعًا، %d دالة'
-          % (DOC, COPY, nwords, ntypes, nfuncs))
+    print('كُتب %s و%s: %s' % (DOC, COPY, summary))
     return 0
 
 

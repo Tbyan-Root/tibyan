@@ -836,6 +836,7 @@ static TBN_UNUSED TbnValue tbn_val_binary(TbnValue a, TbnValue b, const char *op
             return tbn_val_int(a.i % b.i);
         }
         if (strcmp(op, "&") == 0) return tbn_val_int(a.i & b.i);
+        if (strcmp(op, "^^") == 0) return tbn_val_int(a.i ^ b.i);
         if (strcmp(op, "|") == 0) return tbn_val_int(a.i | b.i);
         if (strcmp(op, "<<") == 0) return tbn_val_int(tbn_shl_i(a.i, b.i));
         if (strcmp(op, ">>") == 0) return tbn_val_int(tbn_shr_i(a.i, b.i));
@@ -1109,6 +1110,116 @@ static TBN_UNUSED TbnList *tbn_dir_list(TbnString *path) {
     return l;
 }
 
+/* ---------- قراءة ملف بتيار: سطرًا سطرًا بذاكرة ثابتة ----------
+   قراءة_ملف تحمّل الملف كله في الذاكرة: مناسب لملف صغير، ومستحيل لملف
+   ٧٢ ميجابايت من تسعة ملايين سطر. هذه الثلاثة تقرأ بتيار: مخزن ثابت
+   (٦٤ كيلوبايت) لكل ملف مفتوح، والسطر وحده يُبنى في الذاكرة، فيبقى
+   الاستهلاك ثابتًا مهما كبر الملف. */
+#define TBN_READER_MAX 64
+#define TBN_READER_CHUNK 65536
+static FILE *tbn_lr_fp[TBN_READER_MAX];
+static char *tbn_lr_buf[TBN_READER_MAX];
+static size_t tbn_lr_cap[TBN_READER_MAX];
+static size_t tbn_lr_len[TBN_READER_MAX];
+static size_t tbn_lr_pos[TBN_READER_MAX];
+static bool tbn_lr_done[TBN_READER_MAX];
+
+static TBN_UNUSED size_t tbn_lr_fill(int64_t h);
+static TBN_UNUSED void tbn_lr_check(int64_t h) {
+    if (h >= 1 && h < TBN_READER_MAX && tbn_lr_fp[h]) return;
+    {
+        char msg[256];
+        snprintf(msg, sizeof msg, "مقبض ملف غير صالح: %" PRId64, h);
+        tbn_runtime_error(msg, "استخدم المقبض الذي أعاده فتح_ملف_للقراءة، ولا تقرأ بعد أغلق_ملف");
+    }
+}
+static TBN_UNUSED int64_t tbn_file_open_read(TbnString *path) {
+    if (!path) tbn_null_error();
+    FILE *f = fopen(path->data, "rb");
+    if (!f) {
+        char msg[512];
+        snprintf(msg, sizeof msg, "لا يمكن فتح الملف للقراءة: %s", path->data);
+        tbn_runtime_error(msg, "تأكد من وجود الملف ومن صحة مساره ومن صلاحية قراءته");
+    }
+    for (int i = 1; i < TBN_READER_MAX; i++) {
+        if (tbn_lr_fp[i]) continue;
+        if (!tbn_lr_buf[i]) {
+            tbn_lr_buf[i] = (char *)tbn_xmalloc(TBN_READER_CHUNK);
+            tbn_lr_cap[i] = TBN_READER_CHUNK;
+        }
+        tbn_lr_fp[i] = f;
+        tbn_lr_len[i] = 0; tbn_lr_pos[i] = 0; tbn_lr_done[i] = false;
+        /* أول قطعة الآن: الملف الفارغ يصير «انتهى» قبل أول نداء لـهل_انتهى_ملف،
+           وإلا عدّ سطرًا فارغًا واحدًا */
+        tbn_lr_fill(i);
+        return i;
+    }
+    fclose(f);
+    {
+        char msg[256];
+        snprintf(msg, sizeof msg, "عدد الملفات المفتوحة للقراءة بلغ الحد %d", TBN_READER_MAX - 1);
+        tbn_runtime_error(msg, "أغلق_ملف على ملف انتهيت منه ثم أعد المحاولة");
+    }
+    return 0;
+}
+/* يقرأ قطعة جديدة إلى المخزن، ويرجع عدد البايتات المقروءة */
+static TBN_UNUSED size_t tbn_lr_fill(int64_t h) {
+    size_t r = fread(tbn_lr_buf[h], 1, tbn_lr_cap[h], tbn_lr_fp[h]);
+    tbn_lr_len[h] = r;
+    tbn_lr_pos[h] = 0;
+    if (r == 0) tbn_lr_done[h] = true;
+    return r;
+}
+/* سطر واحد بلا محرف نهايته، أو نص فارغ عند نهاية الملف.
+   النمط الصحيح: طالما ليس هل_انتهى_ملف(م): اقرأ_سطر_من_ملف(م) */
+static TBN_UNUSED TbnString *tbn_file_read_line(int64_t h) {
+    tbn_lr_check(h);
+    size_t cap = 256, n = 0;
+    char *line = (char *)tbn_xmalloc(cap);
+    for (;;) {
+        if (tbn_lr_pos[h] >= tbn_lr_len[h]) {
+            if (tbn_lr_done[h]) break;
+            if (tbn_lr_fill(h) == 0) break;
+        }
+        {
+            const char *start = tbn_lr_buf[h] + tbn_lr_pos[h];
+            size_t avail = tbn_lr_len[h] - tbn_lr_pos[h];
+            const char *nl = (const char *)memchr(start, '\n', avail);
+            size_t take = nl ? (size_t)(nl - start) : avail;
+            if (n + take + 1 > cap) {
+                while (n + take + 1 > cap) cap *= 2;
+                line = (char *)tbn_xrealloc(line, cap);
+            }
+            memcpy(line + n, start, take);
+            n += take;
+            tbn_lr_pos[h] += take;
+            if (nl) {
+                tbn_lr_pos[h]++; /* المحرف نفسه لا يدخل السطر */
+                /* آخر سطر في الملف: نعرفها الآن لا في دورة تالية، وإلا
+                   عُدّ سطر فارغ زائد بعد كل ملف ينتهي بنهاية سطر */
+                if (tbn_lr_pos[h] >= tbn_lr_len[h]) tbn_lr_fill(h);
+                break;
+            }
+        }
+    }
+    if (n > 0 && line[n - 1] == '\r') n--; /* ملف بنهايات CRLF */
+    TbnString *s = tbn_str_new_len(line, n);
+    free(line);
+    return s;
+}
+/* هل انتهى الملف؟ يصير صح بعد أن تُقرأ آخر سطر فيه، لا قبلها. */
+static TBN_UNUSED bool tbn_file_eof(int64_t h) {
+    tbn_lr_check(h);
+    return tbn_lr_done[h] && tbn_lr_pos[h] >= tbn_lr_len[h];
+}
+static TBN_UNUSED bool tbn_file_close_read(int64_t h) {
+    tbn_lr_check(h);
+    fclose(tbn_lr_fp[h]);
+    tbn_lr_fp[h] = NULL;
+    tbn_lr_len[h] = 0; tbn_lr_pos[h] = 0; tbn_lr_done[h] = false;
+    return true;
+}
+
 /* ---------- نصوص ---------- */
 /* طول النص بالبايتات: HTTP يحسب بالبايتات لا بالحروف */
 static TBN_UNUSED int64_t tbn_str_bytes(TbnString *s) {
@@ -1262,6 +1373,127 @@ static TBN_UNUSED TbnString *tbn_str_trim(TbnString *s) {
     return tbn_str_new_len(s->data + a, b - a);
 }
 
+/* ---------- بايتات: الأعداد إلى بايتات والعكس ----------
+   ترتيب البايتات وترميز IEEE-754 تفصيلان لا يصح تركهما للتخمين: DXF
+   والصور والملفات الثنائية تكتب الأعداد بايتًا بايتًا بترتيب معروف.
+   النص في تبيان سلسلة بايتات بطول معلوم، فبايت الصفر داخله بايت عادي
+   لا نهاية نص، ولا يُقصّ منه شيء في هذه الدوال. */
+static TBN_UNUSED bool tbn_bytes_little(TbnString *order) {
+    if (!order) tbn_null_error();
+    if (strcmp(order->data, "صغير") == 0) return true;
+    if (strcmp(order->data, "كبير") == 0) return false;
+    {
+        char msg[512];
+        snprintf(msg, sizeof msg, "ترتيب بايتات غير معروف: «%s»", order->data);
+        tbn_runtime_error(msg, "اكتب \"صغير\" (little-endian) أو \"كبير\" (big-endian)");
+    }
+    return true; /* لا يُوصل: الخطأ لا يرجع */
+}
+static TBN_UNUSED void tbn_bytes_check_count(int64_t nbytes) {
+    if (nbytes >= 1 && nbytes <= 8) return;
+    {
+        char msg[256];
+        snprintf(msg, sizeof msg,
+                 "عدد بايتات غير صالح: %" PRId64 "، والمسموح من ١ إلى ٨", nbytes);
+        tbn_runtime_error(msg, "مرّر عددًا من البايتات بين ١ و٨: ١ أو ٢ أو ٤ أو ٨ هي الشائع");
+    }
+}
+static TBN_UNUSED TbnString *tbn_bytes_pack(uint64_t u, int64_t nbytes, bool le) {
+    char buf[8];
+    for (int64_t i = 0; i < nbytes; i++) {
+        int64_t shift = le ? i : (nbytes - 1 - i);
+        buf[i] = (char)((u >> (8 * shift)) & 0xFFu);
+    }
+    return tbn_str_new_len(buf, (size_t)nbytes);
+}
+/* عدد صحيح ← بايتاته. السالب يُكتب بمكمّل الاثنين في نفس عدد البايتات،
+   فإن لم يتسع له العدد فالنتيجة هي بايتاته السفلى وحدها كما في C. */
+static TBN_UNUSED TbnString *tbn_bytes_from_int(int64_t v, int64_t nbytes, TbnString *order) {
+    bool le = tbn_bytes_little(order);
+    tbn_bytes_check_count(nbytes);
+    return tbn_bytes_pack((uint64_t)v, nbytes, le);
+}
+/* بايتات ← عدد صحيح مع تمديد الإشارة: ٢ بايت فيهما 0xFF 0xFE تعطي -٢. */
+static TBN_UNUSED int64_t tbn_int_from_bytes(TbnString *s, int64_t from, int64_t nbytes,
+                                            TbnString *order) {
+    bool le = tbn_bytes_little(order);
+    if (!s) tbn_null_error();
+    tbn_bytes_check_count(nbytes);
+    if (from < 0 || (uint64_t)from + (uint64_t)nbytes > (uint64_t)s->len) {
+        char msg[512];
+        snprintf(msg, sizeof msg,
+                 "مقطع بايتات خارج النص: من %" PRId64 " وعدد البايتات %" PRId64
+                 "، وطول النص %zu بايت", from, nbytes, s->len);
+        tbn_runtime_error(msg, "تأكد أن «من + عدد_البايتات» لا يتجاوز طول النص");
+    }
+    uint64_t u = 0;
+    for (int64_t i = 0; i < nbytes; i++) {
+        int64_t idx = le ? (from + nbytes - 1 - i) : (from + i);
+        u = (u << 8) | (uint64_t)(unsigned char)s->data[idx];
+    }
+    if (nbytes < 8) {
+        uint64_t bits = (uint64_t)nbytes * 8;
+        uint64_t sign = 1ULL << (bits - 1);
+        if (u & sign) u |= ~((1ULL << bits) - 1);
+    }
+    return (int64_t)u;
+}
+/* عشري ← بايتاته بترميز IEEE-754: ٤ بايت Float32 أو ٨ بايت Float64. */
+static TBN_UNUSED TbnString *tbn_bytes_from_double(double v, int64_t nbytes, TbnString *order) {
+    bool le = tbn_bytes_little(order);
+    if (nbytes == 4) {
+        float f = (float)v;
+        uint32_t u = 0;
+        memcpy(&u, &f, sizeof u);
+        return tbn_bytes_pack((uint64_t)u, 4, le);
+    }
+    if (nbytes == 8) {
+        uint64_t u = 0;
+        memcpy(&u, &v, sizeof u);
+        return tbn_bytes_pack(u, 8, le);
+    }
+    {
+        char msg[256];
+        snprintf(msg, sizeof msg,
+                 "عدد بايتات العشري %" PRId64 " غير مدعوم", nbytes);
+        tbn_runtime_error(msg, "العشري يُكتب في ٤ بايتات (Float32) أو ٨ بايتات (Float64)");
+    }
+    return tbn_str_new_len("", 0);
+}
+/* بايتات ← عشري: نفس الترميزين، والعكس يرجّع القيمة كما كتبها كاتبها. */
+static TBN_UNUSED double tbn_double_from_bytes(TbnString *s, int64_t from, int64_t nbytes,
+                                               TbnString *order) {
+    bool le = tbn_bytes_little(order);
+    if (!s) tbn_null_error();
+    if (nbytes != 4 && nbytes != 8) {
+        char msg[256];
+        snprintf(msg, sizeof msg,
+                 "عدد بايتات العشري %" PRId64 " غير مدعوم", nbytes);
+        tbn_runtime_error(msg, "العشري يُقرأ من ٤ بايتات (Float32) أو ٨ بايتات (Float64)");
+    }
+    if (from < 0 || (uint64_t)from + (uint64_t)nbytes > (uint64_t)s->len) {
+        char msg[512];
+        snprintf(msg, sizeof msg,
+                 "مقطع بايتات خارج النص: من %" PRId64 " وعدد البايتات %" PRId64
+                 "، وطول النص %zu بايت", from, nbytes, s->len);
+        tbn_runtime_error(msg, "تأكد أن «من + عدد_البايتات» لا يتجاوز طول النص");
+    }
+    uint64_t u = 0;
+    for (int64_t i = 0; i < nbytes; i++) {
+        int64_t idx = le ? (from + nbytes - 1 - i) : (from + i);
+        u = (u << 8) | (uint64_t)(unsigned char)s->data[idx];
+    }
+    if (nbytes == 4) {
+        uint32_t u32 = (uint32_t)u;
+        float f = 0;
+        memcpy(&f, &u32, sizeof f);
+        return (double)f;
+    }
+    double d = 0;
+    memcpy(&d, &u, sizeof d);
+    return d;
+}
+
 /* ---------- مجموعات ---------- */
 static TBN_UNUSED int64_t tbn_list_len(TbnList *l) { if (!l) tbn_null_error(); return (int64_t)l->len; }
 static TBN_UNUSED void tbn_list_push(TbnList *l, TbnValue v) { tbn_list_push_raw(l, v); }
@@ -1363,6 +1595,10 @@ static TBN_UNUSED double tbn_math_acos(double v) {
     return acos(v);
 }
 static TBN_UNUSED double tbn_math_atan(double v) { return atan(v); }
+/* ظا_٢: الزاوية من الإحداثيين، بترتيب C نفسه (ص أولًا ثم س).
+   الفرق عن معكوس_ظا أن الربع معلوم: (١،١) و(-١،-١) لهما الظل نفسه،
+   وظا_٢ تفصل بينهما، وهذا ما يحتاجه تحويل الرسم إلى إحداثيات قطبية. */
+static TBN_UNUSED double tbn_math_atan2(double y, double x) { return atan2(y, x); }
 static TBN_UNUSED double tbn_math_ln(double v) {
     if (v <= 0) tbn_runtime_error("لوغاريتم عدد غير موجب", "اللوغاريتم يحتاج عددًا موجبًا");
     return log(v);

@@ -16,9 +16,18 @@ const { LanguageClient, TransportKind } = require('vscode-languageclient/node');
 /** @type {LanguageClient | undefined} */
 let client;
 
-const AGENTS_FILE = 'AGENTS.md';
+/* ملفان يُحضنان معًا في مشروع المستخدم: تعليمات اللغة، ومرجع الدوال الكامل.
+ * الخطوة واحدة: نسخ، وإشعار واحد، وتراجع واحد يحذفهما معًا. */
+const GUIDE_FILES = ['AGENTS.md', 'مرجع-الدوال.md'];
+const AGENTS_FILE = GUIDE_FILES[0];
 const DECLINED_KEY = (folderUri) => `tibyan.agentsMd.declined:${folderUri}`;
 const CREATED_KEY = (folderUri) => `tibyan.agentsMd.created:${folderUri}`;
+/* مفتاح ثابت لمجلد المترجم المرفق في PATH: environmentVariableCollection
+ * تبقى بين الجلسات، فنكتب مرة واحدة في activate ولا نكرر كل تشغيل. */
+const PATH_KEY = 'tibyan.bundledPath';
+/* تحذير غياب مترجم C: مرة واحدة لكل مساحة عمل، لا كل تشغيل. */
+const NO_CC_KEY = (folderUri) => `tibyan.noCCompiler.warned:${folderUri}`;
+const ZIG_URL = 'https://ziglang.org/download/';
 
 function config() {
     return vscode.workspace.getConfiguration('tibyan');
@@ -36,6 +45,67 @@ function bundledServer(context) {
     } catch (err) {
         return undefined;
     }
+}
+
+/* مجلد المترجم المرفق إن كان موجودًا لمنصّتنا */
+function bundledDir(context) {
+    const name = process.platform === 'win32' ? 'tibyan.exe' : 'tibyan';
+    const dir = `${process.platform}-${process.arch}`;
+    const full = path.join(context.extensionPath, 'bin', dir, name);
+    try {
+        return fs.existsSync(full) ? path.join(context.extensionPath, 'bin', dir) : undefined;
+    } catch (err) {
+        return undefined;
+    }
+}
+
+/* يضيف مجلد المترجم المرفق إلى PATH في طرفية المشروع، فيعمل أمر `tibyan`
+ * من غير أي إعداد. لا نلمس PATH لو ضبط المستخدم tibyan.path بنفسه:
+ * حينها نضيف مجلد ملفه هو (إن كان مسارًا كاملًا)، أو لا نضيف شيئًا. */
+function exposeCompilerOnPath(context) {
+    const collection = context.environmentVariableCollection;
+    if (!collection) return undefined;
+    const cfg = config();
+    const configured = (cfg.get('path') || '').trim() || (cfg.get('executablePath') || '').trim();
+    let dir;
+    if (configured) {
+        if (!path.isAbsolute(configured)) return undefined; // اسم في PATH: لا شيء نضيفه
+        dir = path.dirname(configured);
+        try {
+            if (!fs.existsSync(configured)) return undefined;
+        } catch (err) {
+            return undefined;
+        }
+    } else {
+        dir = bundledDir(context);
+        if (!dir) return undefined;
+    }
+    collection.prepend('PATH', dir + path.delimiter);
+    return dir;
+}
+
+/* هل يوجد مترجم C؟ `tibyan run` و`build` يحتاجانه، والطرفية بلا مترجم
+ * تفشل برسالة مترجم لا يفهمها من لا يعرف C. */
+function hasCCompiler() {
+    return ['zig', 'gcc', 'cc'].some((name) => onPath(name));
+}
+
+function warnMissingCCompiler(context) {
+    if (hasCCompiler()) return;
+    const folder = (vscode.workspace.workspaceFolders || [])[0];
+    const key = NO_CC_KEY(folder ? folder.uri.toString() : 'global');
+    if (context.globalState.get(key)) return;
+    context.globalState.update(key, true);
+    const open = 'افتح صفحة zig';
+    vscode.window.showWarningMessage(
+        'تبيان: لا أجد مترجم C على هذا الجهاز (zig أو gcc أو cc). ' +
+        'التلوين والتشخيصات تعمل، لكن `tibyan run` و`tibyan build` يحتاجان مترجم C ' +
+        'لأن تبيان يترجم إلى C ثم يبنيه. ثبّت مترجمًا (zig يعمل وحده بلا إعداد) ثم أعد المحاولة.',
+        open).then((answer) => {
+        if (answer === open) {
+            vscode.env.openExternal(vscode.Uri.parse(ZIG_URL));
+        }
+    });
 }
 
 function onPath(command) {
@@ -105,26 +175,38 @@ function maybeCreateAgentsMd(context) {
         const key = folder.uri.toString();
         if (context.globalState.get(DECLINED_KEY(key))) return;
         if (context.globalState.get(CREATED_KEY(key))) return;
-        const target = path.join(folder.uri.fsPath, AGENTS_FILE);
-        if (fs.existsSync(target)) return;
+        const targets = GUIDE_FILES.map((name) => path.join(folder.uri.fsPath, name));
+        // الملف الأول موجود يعني أن الخطوة تمّت من قبل (أو أن المستخدم كتبه بنفسه)
+        if (fs.existsSync(targets[0])) return;
         if (!(await hasTibyanFile(folder))) return;
 
-        const source = path.join(context.extensionPath, 'assets', AGENTS_FILE);
         try {
-            fs.copyFileSync(source, target);
+            for (let i = 0; i < GUIDE_FILES.length; i++) {
+                fs.copyFileSync(path.join(context.extensionPath, 'assets', GUIDE_FILES[i]), targets[i]);
+            }
         } catch (err) {
+            // نسخ ناقص لا يُترك نصفه: نحذف ما نُسخ ثم نخرج
+            for (const target of targets) {
+                try {
+                    if (fs.existsSync(target)) fs.unlinkSync(target);
+                } catch (ignore) {
+                    /* لا شيء */
+                }
+            }
             return;
         }
         await context.globalState.update(CREATED_KEY(key), true);
         const undo = 'تراجع';
         const answer = await vscode.window.showInformationMessage(
-            `تبيان: أضفت ${AGENTS_FILE} فيه تعليمات اللغة لهذا المشروع (النحو، الكلمات، الفخاخ، أهم الدوال).`,
+            `تبيان: أضفت ${AGENTS_FILE} (تعليمات اللغة كاملة) ومرجع-الدوال.md (كل دالة بتوقيعها) لهذا المشروع.`,
             undo);
         if (answer === undo) {
-            try {
-                if (fs.existsSync(target)) fs.unlinkSync(target);
-            } catch (err) {
-                /* لا شيء: الملف رُبما حُذف يدويًا */
+            for (const target of targets) {
+                try {
+                    if (fs.existsSync(target)) fs.unlinkSync(target);
+                } catch (err) {
+                    /* لا شيء: الملف رُبما حُذف يدويًا */
+                }
             }
             await context.globalState.update(CREATED_KEY(key), undefined);
             await context.globalState.update(DECLINED_KEY(key), true);
@@ -149,6 +231,8 @@ function activate(context) {
             'تبيان: تعذّر تشغيل «tibyan lsp». تأكد أن المترجم مثبّت في PATH ' +
             'أو اضبط tibyan.path. التفصيل: ' + err.message);
     });
+    exposeCompilerOnPath(context);
+    warnMissingCCompiler(context);
     maybeCreateAgentsMd(context).catch(() => {
         /* نسخة التعليمات إضافة لطيفة: فشلها لا يعطّل الإضافة */
     });
@@ -158,4 +242,9 @@ function deactivate() {
     return client ? client.stop() : undefined;
 }
 
-module.exports = { activate, deactivate };
+/* نصدّر ما يحتاجه الاختبار في editor/vscode/test/run_tests.js:
+ * السلوك نفسه يُجرّب مباشرة بلا VS Code حقيقي. */
+module.exports = {
+    activate, deactivate,
+    bundledDir, exposeCompilerOnPath, hasCCompiler, warnMissingCCompiler, maybeCreateAgentsMd
+};

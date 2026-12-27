@@ -188,6 +188,7 @@ const char *token_kind_ar(TokenKind k) {
     case TK_STRUCT: return "«بنية»";
     case TK_ENUM: return "«تعداد»";
     case TK_STEP: return "«خطوة»";
+    case TK_XOR: return "«^^»";
     case TK_IF_EXPR: return "«إذا»";
     default: return "رمز";
     }
@@ -758,7 +759,7 @@ TokenList lex_source(const char *file, const char *src) {
             {"[", TK_LBRACKET}, {"]", TK_RBRACKET},
             {",", TK_COMMA}, {";", TK_SEMI}, {":", TK_COLON}, {"=", TK_ASSIGN},
             {"+", TK_PLUS}, {"-", TK_MINUS}, {"*", TK_STAR}, {"/", TK_SLASH},
-            {"^", TK_CARET}, {"<", TK_LT}, {">", TK_GT}, {"!", TK_NOT},
+            {"^^", TK_XOR}, {"^", TK_CARET}, {"<", TK_LT}, {">", TK_GT}, {"!", TK_NOT},
             {"%", TK_PERCENT}, {"&", TK_AMP}, {"|", TK_PIPE}, {"~", TK_TILDE},
             {"?", TK_QUESTION}, {".", TK_DOT},
             {NULL, TK_EOF}

@@ -343,6 +343,130 @@ expect_ok "scope local shadows nothing" "٢" 'متغير س: صحيح = ١
     الراجع س
 اطبع(ف(٢))'
 
+echo "== بايتات: الأعداد ↔ بايتات =="
+expect_ok "bytes big endian layout" "٤
+٠
+٠
+١" 'استورد "بايتات"
+استورد "بي_دي_إف"
+متغير ك: نص = بايتات_من_عدد(١، ٤، "كبير")
+اطبع(طول_بايتات(ك))
+اطبع(بايت_عند(ك، ٠))
+اطبع(بايت_عند(ك، ١))
+اطبع(بايت_عند(ك، ٣))'
+expect_ok "bytes little endian layout" "١
+٠
+٠" 'استورد "بايتات"
+استورد "بي_دي_إف"
+متغير ك: نص = بايتات_من_عدد(١، ٤، "صغير")
+اطبع(بايت_عند(ك، ٠))
+اطبع(بايت_عند(ك، ١))
+اطبع(بايت_عند(ك، ٣))'
+expect_ok "bytes int32 negative round trip" "-٢" 'استورد "بايتات"
+اطبع(عدد_من_بايتات(بايتات_من_عدد(-٢، ٤، "كبير")، ٠، ٤، "كبير"))'
+expect_ok "bytes int64 extremes round trip" "٩٢٢٣٣٧٢٠٣٦٨٥٤٧٧٥٨٠٧
+-٩٢٢٣٣٧٢٠٣٦٨٥٤٧٧٥٨٠٨" 'استورد "بايتات"
+اطبع(عدد_من_بايتات(بايتات_من_عدد(٩٢٢٣٣٧٢٠٣٦٨٥٤٧٧٥٨٠٧، ٨، "كبير")، ٠، ٨، "كبير"))
+اطبع(عدد_من_بايتات(بايتات_من_عدد(-٩٢٢٣٣٧٢٠٣٦٨٥٤٧٧٥٨٠٨، ٨، "كبير")، ٠، ٨، "كبير"))'
+expect_ok "bytes sign extends one byte" "-١
+-١٢٨
+١٢٧" 'استورد "بايتات"
+اطبع(عدد_من_بايتات(بايتات_من_عدد(-١، ١، "كبير")، ٠، ١، "كبير"))
+اطبع(عدد_من_بايتات(بايتات_من_عدد(-١٢٨، ١، "كبير")، ٠، ١، "كبير"))
+اطبع(عدد_من_بايتات(بايتات_من_عدد(١٢٧، ١، "كبير")، ٠، ١، "كبير"))'
+expect_ok "bytes offset inside text" "٢" 'استورد "بايتات"
+متغير ك: نص = بايتات_من_عدد(٧، ٢، "كبير") + بايتات_من_عدد(٢، ٢، "كبير")
+اطبع(عدد_من_بايتات(ك، ٢، ٢، "كبير"))'
+expect_ok "bytes keep NUL bytes through file round trip" "٦
+٠
+٠
+٢١٦
+٥" 'استورد "بايتات"
+استورد "بي_دي_إف"
+استورد "ملفات"
+متغير ك: نص = بايتات_من_عدد(٠، ٢، "كبير") + "أ" + بايتات_من_عدد(٥، ٢، "صغير")
+كتابة_ملف("'"$TMP"'/بايتات.bin"، ك)
+متغير ق: نص = قراءة_ملف("'"$TMP"'/بايتات.bin")
+اطبع(طول_بايتات(ق))
+اطبع(بايت_عند(ق، ٠))
+اطبع(بايت_عند(ق، ١))
+اطبع(بايت_عند(ق، ٢))
+اطبع(عدد_من_بايتات(ق، ٤، ٢، "صغير"))'
+expect_ok "bytes float32 layout" "٦٣
+١٩٢
+٠
+٠" 'استورد "بايتات"
+استورد "بي_دي_إف"
+متغير ف: نص = بايتات_من_عشري(١٫٥، ٤، "كبير")
+اطبع(بايت_عند(ف، ٠))
+اطبع(بايت_عند(ف، ١))
+اطبع(بايت_عند(ف، ٢))
+اطبع(بايت_عند(ف، ٣))'
+expect_ok "bytes float round trips" "١٫٥
+٢٫٢٥
+-٠٫٧٥" 'استورد "بايتات"
+اطبع(عشري_من_بايتات(بايتات_من_عشري(١٫٥، ٤، "كبير")، ٠، ٤، "كبير"))
+اطبع(عشري_من_بايتات(بايتات_من_عشري(٢٫٢٥، ٨، "صغير")، ٠، ٨، "صغير"))
+اطبع(عشري_من_بايتات(بايتات_من_عشري(-٠٫٧٥، ٨، "كبير")، ٠، ٨، "كبير"))'
+expect_err "bytes reject unknown order" 'استورد "بايتات"
+اطبع(بايتات_من_عدد(١، ٤، "متوسط"))' "ترتيب بايتات"
+expect_err "bytes reject bad width" 'استورد "بايتات"
+اطبع(بايتات_من_عدد(١، ٩، "كبير"))' "عدد بايتات"
+expect_err "bytes reject float width 3" 'استورد "بايتات"
+اطبع(بايتات_من_عشري(١٫٥، ٣، "كبير"))' "غير مدعوم"
+expect_err "bytes reject slice past end" 'استورد "بايتات"
+اطبع(عدد_من_بايتات(بايتات_من_عدد(١، ٢، "كبير")، ١، ٤، "كبير"))' "خارج النص"
+expect_err "bytes need the import" 'اطبع(بايتات_من_عدد(١، ٤، "كبير"))' "بايتات"
+
+echo "== عمليات البتات =="
+expect_ok "bit and" "٨" 'اطبع(١٢ & ١٠)'
+expect_ok "bit or" "١٤" 'اطبع(١٢ | ١٠)'
+expect_ok "bit xor" "٦" 'اطبع(٥ ^^ ٣)'
+expect_ok "bit not" "-٦" 'اطبع(~٥)'
+expect_ok "bit not of zero" "-١" 'اطبع(~٠)'
+expect_ok "bit not of minus one" "٠" 'اطبع(~-١)'
+expect_ok "bit xor of negatives" "-٤" 'اطبع(-٣ ^^ ١)'
+expect_ok "bit and binds tighter than xor" "٣" 'اطبع(٢ & ٣ ^^ ١)'
+expect_ok "bit xor binds tighter than or" "٦" 'اطبع(١ ^^ ٣ | ٤)'
+expect_ok "bit xor parenthesised compares" "صح" 'اطبع((١ ^^ ١) == ٠)'
+# الأسبقية: المقارنة أعلى من البتات، فـ١ == ٠ تُقيَّم أولًا فتصير منطقيًا داخل ^^
+expect_err "comparison binds tighter than xor" 'اطبع(١ ^^ ١ == ٠)' "صحيحين"
+expect_ok "bit xor on any value" "٦" 'متغير س: أي = ٥
+اطبع(س ^^ ٣)'
+expect_ok "bit not on any value" "-٦" 'متغير س: أي = ٥
+اطبع(~س)'
+expect_ok "power is still power, not xor" "١٠٢٤" 'اطبع(٢ ^ ١٠)'
+expect_ok "shift unchanged" "٨" 'اطبع(١ << ٣)'
+expect_err "bit xor rejects decimals" 'اطبع(١٫٥ ^^ ٢)' "صحيحين"
+expect_err "bit and rejects text" 'اطبع("أ" & ٢)' "صحيحين"
+expect_err "bit not rejects text" 'اطبع(~"أ")' "صحيحًا"
+
+echo "== الرياضيات: ظا_٢ =="
+expect_ok "atan2 quadrant 1" "٠٫٧٨٥٣٩٨١٦٣٣٩٧٤٤٨" 'استورد "رياضيات"
+اطبع(ظا_٢(١٫٠، ١٫٠))'
+expect_ok "atan2 quadrant 2" "٢٫٣٥٦١٩٤٤٩٠١٩٢٣٤" 'استورد "رياضيات"
+اطبع(ظا_٢(١٫٠، -١٫٠))'
+expect_ok "atan2 quadrant 3" "-٢٫٣٥٦١٩٤٤٩٠١٩٢٣٤" 'استورد "رياضيات"
+اطبع(ظا_٢(-١٫٠، -١٫٠))'
+expect_ok "atan2 quadrant 4" "-٠٫٧٨٥٣٩٨١٦٣٣٩٧٤٤٨" 'استورد "رياضيات"
+اطبع(ظا_٢(-١٫٠، ١٫٠))'
+expect_ok "atan2 axes and origin" "٠
+١٫٥٧٠٧٩٦٣٢٦٧٩٤٩
+٣٫١٤١٥٩٢٦٥٣٥٨٩٧٩
+-١٫٥٧٠٧٩٦٣٢٦٧٩٤٩
+٠" 'استورد "رياضيات"
+اطبع(ظا_٢(٠٫٠، ١٫٠))
+اطبع(ظا_٢(١٫٠، ٠٫٠))
+اطبع(ظا_٢(٠٫٠، -١٫٠))
+اطبع(ظا_٢(-١٫٠، ٠٫٠))
+اطبع(ظا_٢(٠٫٠، ٠٫٠))'
+expect_ok "atan2 takes ints by widening" "٠٫٧٨٥٣٩٨١٦٣٣٩٧٤٤٨" 'استورد "رياضيات"
+اطبع(ظا_٢(١، ١))'
+expect_ok "atan2 tells quadrants apart" "خطأ" 'استورد "رياضيات"
+اطبع(ظا_٢(١٫٠، ١٫٠) == ظا_٢(-١٫٠، -١٫٠))'
+expect_err "atan2 needs numbers" 'استورد "رياضيات"
+اطبع(ظا_٢("نص"، ١٫٠))' "خطأ"
+
 echo "== التحويلات =="
 expect_ok "convert to text arabic digits" "٤٢" 'اطبع(تحويل_نص(٤٢))'
 expect_ok "convert int to text western" "42" 'استورد "نصوص"
@@ -400,6 +524,82 @@ if [ "$out" = "صح
 fi
 expect_err "files missing file error" 'استورد "ملفات"
 اطبع(قراءة_ملف("/لا/يوجد/ملف.txt"))' "لا يمكن فتح الملف"
+
+echo "== قراءة ملف بتيار =="
+printf 'أول\nثاني\nثالث' > "$TMP/بلا-نهاية.txt"
+printf 'أ\nب\n' > "$TMP/بنهاية.txt"
+: > "$TMP/فارغ.txt"
+printf 'واحد\r\nاثنان\r\n' > "$TMP/crlf.txt"
+printf 'أ\n\nب' > "$TMP/فراغ-في-الوسط.txt"
+python3 - "$TMP/طويل.txt" <<'PYLONG'
+import sys
+open(sys.argv[1], "w").write("x" * 200000 + "\n" + "y\n")
+PYLONG
+python3 - "$TMP/كثير.txt" <<'PYMANY'
+import sys
+with open(sys.argv[1], "w") as f:
+    for i in range(50000):
+        f.write("%05d\n" % i)
+PYMANY
+
+# نمط القراءة نفسه في كل اختبار: طالما ليس هل_انتهى_ملف
+cat > "$TMP/سطر.tbn" <<'PYFN'
+دالة اقرأ_الأسطر(المسار: نص) قائمة:
+    متغير م: صحيح = فتح_ملف_للقراءة(المسار)
+    متغير نتيجة: قائمة = []
+    طالما ليس هل_انتهى_ملف(م):
+        أضف(نتيجة، اقرأ_سطر_من_ملف(م))
+    أغلق_ملف(م)
+    الراجع نتيجة
+PYFN
+run_lines() { # <name> <file> <expected joined by |> <count>
+    {
+        printf 'استورد "ملفات"\nاستورد "نصوص"\nاستورد "مجموعات"\n'
+        cat "$TMP/سطر.tbn"
+        printf 'متغير س: قائمة = اقرأ_الأسطر("%s")\n' "$2"
+        printf 'اطبع(طول_قائمة(س))\nاطبع(دمج_قائمة(س، "|"))\n'
+    } > "$TMP/سطر-تشغيل.tbn"
+    out="$("$TIBYAN" run "$TMP/سطر-تشغيل.tbn" 2>"$TMP/err")"
+    want="$(printf '%s\n%s' "$4" "$3")"
+    if [ "$out" = "$want" ]; then pass "stream $1"; else
+        fail "stream $1" "(out=[$out] want=[$want])"; sed -n '1,3p' "$TMP/err"
+    fi
+}
+run_lines "no trailing newline" "$TMP/بلا-نهاية.txt" "أول|ثاني|ثالث" "٣"
+run_lines "trailing newline" "$TMP/بنهاية.txt" "أ|ب" "٢"
+run_lines "empty file" "$TMP/فارغ.txt" "" "٠"
+run_lines "crlf stripped" "$TMP/crlf.txt" "واحد|اثنان" "٢"
+run_lines "empty line kept" "$TMP/فراغ-في-الوسط.txt" "أ||ب" "٣"
+run_lines "fifty thousand lines" "$TMP/كثير.txt" "$(python3 -c "
+print('|'.join('%05d' % i for i in range(50000)))")" "٥٠٠٠٠"
+
+cat > "$TMP/طويل-تشغيل.tbn" <<EOF
+استورد "ملفات"
+استورد "نصوص"
+متغير م: صحيح = فتح_ملف_للقراءة("$TMP/طويل.txt")
+متغير ط: نص = اقرأ_سطر_من_ملف(م)
+اطبع(طول_نص(ط))
+اطبع(طول_نص(اقرأ_سطر_من_ملف(م)))
+اطبع(هل_انتهى_ملف(م))
+أغلق_ملف(م)
+EOF
+out="$("$TIBYAN" run "$TMP/طويل-تشغيل.tbn" 2>"$TMP/err")"
+if [ "$out" = "٢٠٠٠٠٠
+١
+صح" ]; then pass "stream line longer than the buffer"; else
+    fail "stream line longer than the buffer" "([$out])"; sed -n '1,3p' "$TMP/err"
+fi
+
+expect_err "stream open missing file" 'استورد "ملفات"
+فتح_ملف_للقراءة("/tmp/لا-يوجد-هذا-الملف.txt")' "لا يمكن فتح الملف"
+expect_err "stream read after close" 'استورد "ملفات"
+متغير م: صحيح = فتح_ملف_للقراءة("'"$TMP"'/بنهاية.txt")
+أغلق_ملف(م)
+اطبع(اقرأ_سطر_من_ملف(م))' "مقبض ملف غير صالح"
+expect_err "stream close twice" 'استورد "ملفات"
+متغير م: صحيح = فتح_ملف_للقراءة("'"$TMP"'/بنهاية.txt")
+أغلق_ملف(م)
+أغلق_ملف(م)' "مقبض ملف غير صالح"
 
 echo "== قاعدة بيانات SQLite =="
 cat > "$TMP/db.tbn" <<EOF
@@ -483,6 +683,144 @@ if [ "$out" = "نص عربي مضغوط بالفلِيت لاختبار فكّ �
 fi
 expect_err "flate decode rejects garbage" 'استورد "بي_دي_إف"
 اطبع(فكّ("ليس ضغطًا"))' "خطأ"
+
+echo "== قارئ PNG (صور) =="
+python3 - "$TMP" <<'QZMAKE'
+import sys, zlib, struct
+d = sys.argv[1]
+def chunk(typ, data):
+    return struct.pack(">I", len(data)) + typ + data + struct.pack(">I", zlib.crc32(typ+data) & 0xffffffff)
+def paeth(a, b, c):
+    p = a + b - c; pa = abs(p-a); pb = abs(p-b); pc = abs(p-c)
+    return a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+def png(path, w, h, ctype, pixels, depth=8, interlace=0, filt=0):
+    ch = {0:1, 2:3, 4:2, 6:4}[ctype]
+    rb = w * ch
+    raw = b""
+    prev = bytes(rb)
+    for y in range(h):
+        row = bytes(pixels[y*rb:(y+1)*rb])
+        f = filt if isinstance(filt, int) else filt(y)
+        out = bytearray(rb)
+        for x in range(rb):
+            a = row[x-ch] if x >= ch else 0
+            b = prev[x]
+            c = prev[x-ch] if x >= ch else 0
+            if f == 0: out[x] = row[x]
+            elif f == 1: out[x] = (row[x] - a) & 0xff
+            elif f == 2: out[x] = (row[x] - b) & 0xff
+            elif f == 3: out[x] = (row[x] - ((a + b) >> 1)) & 0xff
+            elif f == 4: out[x] = (row[x] - paeth(a, b, c)) & 0xff
+        raw += bytes([f]) + bytes(out)
+        prev = row
+    ihdr = struct.pack(">IIBBBBB", w, h, depth, ctype, 0, 0, interlace)
+    open(path, "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+png(d + "/rgb.png", 2, 2, 2, [255,0,0, 0,255,0, 0,0,255, 255,255,255])
+png(d + "/rgba.png", 2, 1, 6, [255,0,0,128, 0,255,0,255])
+png(d + "/gray.png", 2, 1, 0, [10, 200])
+png(d + "/deep.png", 1, 1, 2, [0,0,0,0,0,0], depth=16)
+png(d + "/inter.png", 1, 1, 2, [1,2,3], interlace=1)
+for ft in range(5):
+    png(d + "/f%d.png" % ft, 4, 1, 2, [10,20,30, 40,50,60, 70,80,90, 100,110,120], filt=ft)
+px = []
+for y in range(3):
+    for x in range(3):
+        px += [x*40+y, 255-x*30, y*50, 200-y*20]
+png(d + "/mixed.png", 3, 3, 6, px, filt=lambda y: y % 5)
+open(d + "/notpng.png", "wb").write(b"hello world")
+QZMAKE
+
+expect_ok "png rgb size and pixels" "٢
+٢
+٣
+١٢
+٢٥٥
+٢٥٥
+٢٥٥" 'استورد "صور"
+استورد "بي_دي_إف"
+متغير ص: قاموس = فك_png("'"$TMP"'/rgb.png")
+اطبع(ص["العرض"])
+اطبع(ص["الارتفاع"])
+اطبع(ص["القنوات"])
+اطبع(طول_بايتات(ص["البكسلات"]))
+اطبع(بايت_عند(ص["البكسلات"]، ٠))
+اطبع(بايت_عند(ص["البكسلات"]، ٤))
+اطبع(بايت_عند(ص["البكسلات"]، ١١))'
+expect_ok "png rgba keeps alpha" "٤
+١٢٨
+٢٥٥" 'استورد "صور"
+استورد "بي_دي_إف"
+متغير ص: قاموس = فك_png("'"$TMP"'/rgba.png")
+اطبع(ص["القنوات"])
+اطبع(بايت_عند(ص["البكسلات"]، ٣))
+اطبع(بايت_عند(ص["البكسلات"]، ٧))'
+expect_ok "png all five filters decode alike" "٥
+10،20،30،40،50،60،70،80،90،100،110،120،" 'استورد "نصوص"
+استورد "صور"
+استورد "بي_دي_إف"
+متغير ن: صحيح = ٠
+متغير أول: نص = ""
+متغير متساوٍ: منطقي = صح
+طالما ن < ٥:
+    متغير ص: قاموس = فك_png("'"$TMP"'/f" + صحيح_إلى_نص(ن) + ".png")
+    متغير ب: نص = ص["البكسلات"]
+    متغير س: نص = ""
+    متغير ك: صحيح = ٠
+    طالما ك < طول_بايتات(ب):
+        س = س + صحيح_إلى_نص(بايت_عند(ب، ك)) + "،"
+        ك = ك + ١
+    لو ن == ٠:
+        أول = س
+    وإلا لو س != أول:
+        متساوٍ = خطأ
+    ن = ن + ١
+اطبع(ن)
+لو متساوٍ:
+    اطبع(أول)
+وإلا:
+    اطبع("مختلف")'
+expect_ok "png mixed filters rgba pixels" "0،255،0،200،40،225،0،200،80،195،0،200،1،255،50،180،41،225،50،180،81،195،50،180،2،255،100،160،42،225،100،160،82،195،100،160،" 'استورد "نصوص"
+استورد "صور"
+استورد "بي_دي_إف"
+متغير ص: قاموس = فك_png("'"$TMP"'/mixed.png")
+متغير ب: نص = ص["البكسلات"]
+متغير س: نص = ""
+متغير ك: صحيح = ٠
+طالما ك < طول_بايتات(ب):
+    س = س + صحيح_إلى_نص(بايت_عند(ب، ك)) + "،"
+    ك = ك + ١
+اطبع(س)'
+expect_ok "png decodes what the graphics library writes" "٤
+٣
+٣
+٣٦
+٠
+٠
+٧" 'استورد "صور"
+استورد "رسوميات"
+استورد "بي_دي_إف"
+رسم_جديد(٤، ٣)
+رسم_مستطيل(٠، ٠، ٣، ٢، ٧)
+حفظ_رسم("'"$TMP"'/رسم.png")
+متغير ص: قاموس = فك_png("'"$TMP"'/رسم.png")
+اطبع(ص["العرض"])
+اطبع(ص["الارتفاع"])
+اطبع(ص["القنوات"])
+اطبع(طول_بايتات(ص["البكسلات"]))
+اطبع(بايت_عند(ص["البكسلات"]، ٠))
+اطبع(بايت_عند(ص["البكسلات"]، ١))
+اطبع(بايت_عند(ص["البكسلات"]، ٢))'
+expect_err "png rejects grayscale" 'استورد "صور"
+فك_png("'"$TMP"'/gray.png")' "نوع ألوان PNG غير مدعوم"
+expect_err "png rejects 16 bit" 'استورد "صور"
+فك_png("'"$TMP"'/deep.png")' "عمق بتات PNG غير مدعوم"
+expect_err "png rejects interlaced" 'استورد "صور"
+فك_png("'"$TMP"'/inter.png")' "المتشابك غير مدعوم"
+expect_err "png rejects non png file" 'استورد "صور"
+فك_png("'"$TMP"'/notpng.png")' "ليس PNG"
+expect_err "png rejects missing file" 'استورد "صور"
+فك_png("/tmp/لا-توجد-صورة.png")' "لا يمكن فتح ملف الصورة"
+expect_err "png needs the import" 'فك_png("'"$TMP"'/rgb.png")' "صور"
 
 echo "== كاتب PNG =="
 cat > "$TMP/png.tbn" <<EOF

@@ -2,7 +2,7 @@
   "name": "tibyan",
   "displayName": "تبيان",
   "description": "دعم لغة تبيان في VS Code: تلوين عربي، وتشخيصات، وإكمال، ووثائق، وتنسيق — مع المترجم مرفقًا (Linux x64 وWindows x64)",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "publisher": "tibyan",
   "license": "MIT",
   "engines": {

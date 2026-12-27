@@ -324,11 +324,12 @@ static Type check_expr(Checker *c, Expr *e) {
             else
                 t = TY_ANY;
         } else if (strcmp(op, "%") == 0 || strcmp(op, "&") == 0 ||
-                   strcmp(op, "|") == 0 || strcmp(op, "<<") == 0 ||
+                   strcmp(op, "|") == 0 || strcmp(op, "^^") == 0 ||
+                   strcmp(op, "<<") == 0 ||
                    strcmp(op, ">>") == 0) {
             if (a != TY_INT || b != TY_INT)
                 tibyan_error(e->file, e->line, "هذه العملية تحتاج عددين صحيحين",
-                             "استخدم % و & و | و << و >> مع صحيح فقط");
+                             "استخدم % و & و | و ^^ و << و >> مع صحيح فقط");
             t = TY_INT;
         } else if (a == TY_STRING || b == TY_STRING) {
             if (strcmp(op, "+") == 0 && a == TY_STRING && b == TY_STRING)

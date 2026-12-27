@@ -8,7 +8,8 @@
 static const char *LIBS[] = {
     "نظام", "ملفات", "نصوص", "مجموعات", "شبكة", "بيانات", "تشفير", "وقت", "حساب",
     "رياضيات", "رسوميات", "واجهات", "ويب", "خادم", "مقبس_ويب", "تخزين", "قاعدة", "خيوط", "بي_دي_إف", "تعرف_النص",
-    "متعدد_الأجزاء", "توجيه", "كوكيز", "جلسات", "ملفات_ثابتة", "اختبار", NULL
+    "متعدد_الأجزاء", "توجيه", "كوكيز", "جلسات", "ملفات_ثابتة", "اختبار",
+    "بايتات", "صور", NULL
 };
 
 bool tibyan_is_stdlib(const char *name) {
@@ -53,6 +54,11 @@ static const Builtin BUILTINS[] = {
     B("ملفات", "انقل_ملف", "tbn_file_move", TY_BOOL, TY_STRING, TY_STRING),
     B("ملفات", "قائمة_ملفات", "tbn_dir_list", TY_LIST, TY_STRING),
     B("ملفات", "هل_مجلد", "tbn_path_is_dir", TY_BOOL, TY_STRING),
+    /* قراءة بتيار: للملفات الكبيرة التي لا تُحمَّل كاملة في الذاكرة */
+    B("ملفات", "فتح_ملف_للقراءة", "tbn_file_open_read", TY_INT, TY_STRING),
+    B("ملفات", "اقرأ_سطر_من_ملف", "tbn_file_read_line", TY_STRING, TY_INT),
+    B("ملفات", "هل_انتهى_ملف", "tbn_file_eof", TY_BOOL, TY_INT),
+    B("ملفات", "أغلق_ملف", "tbn_file_close_read", TY_BOOL, TY_INT),
     /* نصوص */
     B("نصوص", "طول_نص", "tbn_str_len", TY_INT, TY_STRING),
     B("نصوص", "طول_بايتات", "tbn_str_bytes", TY_INT, TY_STRING),
@@ -153,6 +159,13 @@ static const Builtin BUILTINS[] = {
     B("خيوط", "قناة_استقبل", "tbn_queue_recv", TY_STRING, TY_INT),
     B("خيوط", "قناة_أغلق", "tbn_queue_close", TY_BOOL, TY_INT),
     B("بيانات", "سطر_بيانات", "tbn_csv_line", TY_LIST, TY_STRING),
+    /* بايتات: الأعداد ↔ بايتات بترتيب معلوم، لملفات CAD والصور */
+    B("بايتات", "بايتات_من_عدد", "tbn_bytes_from_int", TY_STRING, TY_INT, TY_INT, TY_STRING),
+    B("بايتات", "عدد_من_بايتات", "tbn_int_from_bytes", TY_INT, TY_STRING, TY_INT, TY_INT, TY_STRING),
+    B("بايتات", "بايتات_من_عشري", "tbn_bytes_from_double", TY_STRING, TY_DOUBLE, TY_INT, TY_STRING),
+    B("بايتات", "عشري_من_بايتات", "tbn_double_from_bytes", TY_DOUBLE, TY_STRING, TY_INT, TY_INT, TY_STRING),
+    /* صور: فكّ PNG إلى بكسلات فوق فكّ الضغط */
+    B("صور", "فك_png", "tbn_png_decode", TY_MAP, TY_STRING),
     /* تشفير */
     B("تشفير", "بصمة_شا256", "tbn_sha256_hex", TY_STRING, TY_STRING),
     B("تشفير", "عشوائي_آمن", "tbn_random_hex", TY_STRING, TY_INT),
@@ -182,6 +195,7 @@ static const Builtin BUILTINS[] = {
     B("رياضيات", "معكوس_جا", "tbn_math_asin", TY_DOUBLE, TY_DOUBLE),
     B("رياضيات", "معكوس_جتا", "tbn_math_acos", TY_DOUBLE, TY_DOUBLE),
     B("رياضيات", "معكوس_ظا", "tbn_math_atan", TY_DOUBLE, TY_DOUBLE),
+    B("رياضيات", "ظا_٢", "tbn_math_atan2", TY_DOUBLE, TY_DOUBLE, TY_DOUBLE),
     B("رياضيات", "لو_طبيعي", "tbn_math_ln", TY_DOUBLE, TY_DOUBLE),
     B("رياضيات", "لو_عشري", "tbn_math_log10", TY_DOUBLE, TY_DOUBLE),
     B("رياضيات", "مساحة_دائرة", "tbn_geo_circle_area", TY_DOUBLE, TY_DOUBLE),

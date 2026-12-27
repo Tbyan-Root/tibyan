@@ -655,9 +655,12 @@ static void gen_expr(Expr *e) {
             fputs(strcmp(op, "<<") == 0 ? "tbn_shl_i(" : "tbn_shr_i(", O);
             gen_seq_temp(seq, 0); fputs(", ", O); gen_seq_temp(seq, 1);
             fputc(')', O);
-        } else if (strcmp(op, "&") == 0 || strcmp(op, "|") == 0) {
+        } else if (strcmp(op, "&") == 0 || strcmp(op, "|") == 0 ||
+                   strcmp(op, "^^") == 0) {
+            /* ^^ هي أو الحصرية في تبيان، و^ في C؛ ^ وحدها في تبيان هي الأس */
             fputc('(', O); gen_seq_temp(seq, 0);
-            fprintf(O, " %s ", op); gen_seq_temp(seq, 1);
+            fprintf(O, " %s ", strcmp(op, "^^") == 0 ? "^" : op);
+            gen_seq_temp(seq, 1);
             fputc(')', O);
         } else if (strcmp(op, "^") == 0) {
             if (e->type == TY_INT) {
@@ -1287,6 +1290,7 @@ static void gen_stmts(Stmt *s, Type ret) {
 #include "runtime_sqlite_text.h"
 #include "runtime_threads_text.h"
 #include "runtime_pdf_text.h"
+#include "runtime_png_text.h"
 #include "runtime_ocr_text.h"
 #include "runtime_tls_text.h"
 
@@ -1420,6 +1424,14 @@ void codegen_program(Program *prog, FILE *out) {
         fputs(RUNTIME_PDF, out);
         fputc('\n', out);
     }
+    /* صور: فكّ PNG يحتاج zlib أيضًا، ووحدته تُضاف لمن استوردها فقط */
+    for (size_t li = 0; li < prog->nlibs; li++)
+        if (tibyan_name_eq(prog->libs[li], "صور")) {
+            fputs(RUNTIME_PNG, out);
+            fputc('\n', out);
+            tbn_needs_zlib = true;
+            break;
+        }
     /* تعرف_النص: نضيف واجهة tesseract فقط لمن استوردها. تحتاج zlib لفكّ PNG. */
     tbn_needs_tesseract = false;
     for (size_t li = 0; li < prog->nlibs; li++)

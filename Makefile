@@ -4,7 +4,7 @@ CFLAGS ?= -std=c11 -Wall -Wextra -Werror -O2
 VERSION := $(shell cat VERSION)
 CFLAGS += -DTIBYAN_VERSION=\"$(VERSION)\"
 SRC := src/lexer.c src/parser.c src/typecheck.c src/codegen.c src/loader.c src/stdlib.c src/editor.c src/tools.c src/diag.c src/lsp.c src/main.c
-HDR := src/ast.h src/lexer.h src/parser.h src/typecheck.h src/codegen.h src/loader.h src/stdlib.h src/stdlib_tibyan.h src/runtime_text.h src/runtime_sqlite_text.h src/runtime_threads_text.h src/runtime_pdf_text.h src/runtime_ocr_text.h src/runtime_tls_text.h src/editor.h src/tools.h src/diag.h src/lsp.h src/version.h
+HDR := src/ast.h src/lexer.h src/parser.h src/typecheck.h src/codegen.h src/loader.h src/stdlib.h src/stdlib_tibyan.h src/runtime_text.h src/runtime_sqlite_text.h src/runtime_threads_text.h src/runtime_pdf_text.h src/runtime_png_text.h src/runtime_ocr_text.h src/runtime_tls_text.h src/editor.h src/tools.h src/diag.h src/lsp.h src/version.h
 PREFIX ?= /usr/local
 DESTDIR ?=
 BINDIR := $(DESTDIR)$(PREFIX)/bin
@@ -25,6 +25,9 @@ src/runtime_threads_text.h: src/runtime_threads.c tools/gen_runtime
 src/runtime_pdf_text.h: src/runtime_pdf.c tools/gen_runtime
 	./tools/gen_runtime src/runtime_pdf.c src/runtime_pdf_text.h RUNTIME_PDF
 
+src/runtime_png_text.h: src/runtime_png.c tools/gen_runtime
+	./tools/gen_runtime src/runtime_png.c src/runtime_png_text.h RUNTIME_PNG
+
 src/runtime_ocr_text.h: src/runtime_ocr.c tools/gen_runtime
 	./tools/gen_runtime src/runtime_ocr.c src/runtime_ocr_text.h RUNTIME_OCR
 
@@ -40,11 +43,17 @@ all: tibyan
 tibyan: $(SRC) $(HDR) VERSION
 	$(CC) $(CFLAGS) -o $@ $(SRC) -lm
 
+# اختبارات إضافة VS Code: تعمل بلا VS Code (vscode مزيّف)، وتُتخطى بلا node
+editor-extension-test:
+	@if command -v node >/dev/null 2>&1; then node editor/vscode/test/run_tests.js; \
+	 else echo "skip - إضافة VS Code (لا node)"; fi
+
 editor-test: src/editor.c src/lexer.c src/loader.c src/stdlib.c src/parser.c src/diag.c $(HDR)
 	$(CC) $(CFLAGS) -DTIBYAN_EDITOR_TEST -o $@ src/editor.c src/lexer.c src/loader.c src/stdlib.c src/parser.c src/diag.c -lm
 
 test: tibyan editor-test playground/playground
 	./editor-test
+	@$(MAKE) --no-print-directory editor-extension-test
 	sh tests/run_tests.sh ./tibyan
 	sh tests/language_surface_test.sh ./tibyan
 	sh tests/packages_test.sh ./tibyan
@@ -97,6 +106,6 @@ release: tibyan
 	sh tools/make_release.sh $(VERSION)
 
 clean:
-	rm -f tibyan editor-test tools/gen_runtime src/runtime_text.h src/runtime_sqlite_text.h src/runtime_threads_text.h src/runtime_pdf_text.h src/runtime_ocr_text.h src/runtime_tls_text.h src/version.h
+	rm -f tibyan editor-test tools/gen_runtime src/runtime_text.h src/runtime_sqlite_text.h src/runtime_threads_text.h src/runtime_pdf_text.h src/runtime_png_text.h src/runtime_ocr_text.h src/runtime_tls_text.h src/version.h
 
-.PHONY: all test install uninstall release clean
+.PHONY: all test install uninstall release clean editor-extension-test
