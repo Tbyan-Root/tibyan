@@ -110,8 +110,9 @@ def arabic_mixed():
 
 def table():
     # خليتان بعيدتان أفقيًا في سطر واحد: يجب أن تخرج كل خلية في سطر
-    content = (b"BT /F1 14 Tf 40 700 Td (Right cell) Tj ET\n"
-               b"BT /F1 14 Tf 330 700 Td (Left cell) Tj ET\n")
+    content = (b"BT /F1 14 Tf 40 700 Td (Cell one) Tj ET\n"
+               b"BT /F1 14 Tf 230 700 Td (Cell two) Tj ET\n"
+               b"BT /F1 14 Tf 420 700 Td (Cell three) Tj ET\n")
     return [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
