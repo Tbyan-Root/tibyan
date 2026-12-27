@@ -309,6 +309,24 @@ static Program *load_rec(const char *path, StrNode **stack, StrNode **done,
     return merged;
 }
 
+/* حقن مكتبة قياسية (ودوالها المكتوبة بتبيان وتَبَعياتها) في برنامج
+   قائم. يستعمله خادم اللغة بدل المحمّل الكامل: نص المحرر يأتي من الذاكرة،
+   وما يستورده من مكتبات يأتي من هنا. */
+void tibyan_inject_lib(Program *prog, const char *module) {
+    StrNode *done = NULL;
+    inject_lib_src(prog, module, &done);
+    while (done) {
+        StrNode *next = done->next;
+        tibyan_xfree(done->s);
+        tibyan_xfree(done);
+        done = next;
+    }
+}
+
+/* دمج برنامج مستورد في برنامج: يستعمله خادم اللغة ليجمع رموز ملفات
+   المشروع فوق نص المحرر، فيعرف الدوال المستوردة بلا بناء. */
+void tibyan_merge_program(Program *dst, Program *src) { merge_into(dst, src); }
+
 Program *load_program(const char *path) {
     StrNode *stack = NULL, *done = NULL, *libs_done = NULL;
     return load_rec(path, &stack, &done, &libs_done, path, 1);

@@ -23,6 +23,7 @@ typedef struct {
     TokenKind kind;
     const char *file;
     int line;
+    int col;        /* عمود بداية الرمز بوحدات UTF-16، يبدأ من ١ */
     char *text;     /* identifier / string value */
     int64_t ival;
     bool int_min_mag; /* المقدار ٢^٦٣ وحده: يصحّ فقط بعد سالب أحادي فيصير أصغر صحيح */
@@ -54,5 +55,8 @@ bool tibyan_name_eq(const char *a, const char *b);
 int tibyan_name_distance(const char *a, const char *b);
 /* عدد حروف النص بترميز UTF-8 */
 int tibyan_utf8_count(const char *s);
+/* الكلمات المحجوزة كما يعرفها المحلل (لإكمال المحرر) */
+size_t tibyan_keyword_count(void);
+const char *tibyan_keyword_at(size_t i);
 
 #endif

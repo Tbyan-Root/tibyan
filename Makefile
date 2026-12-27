@@ -3,8 +3,8 @@ CC ?= cc
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -O2
 VERSION := $(shell cat VERSION)
 CFLAGS += -DTIBYAN_VERSION=\"$(VERSION)\"
-SRC := src/lexer.c src/parser.c src/typecheck.c src/codegen.c src/loader.c src/stdlib.c src/editor.c src/tools.c src/main.c
-HDR := src/ast.h src/lexer.h src/parser.h src/typecheck.h src/codegen.h src/loader.h src/stdlib.h src/stdlib_tibyan.h src/runtime_text.h src/runtime_sqlite_text.h src/runtime_threads_text.h src/runtime_pdf_text.h src/runtime_ocr_text.h src/runtime_tls_text.h src/editor.h src/tools.h src/version.h
+SRC := src/lexer.c src/parser.c src/typecheck.c src/codegen.c src/loader.c src/stdlib.c src/editor.c src/tools.c src/diag.c src/lsp.c src/main.c
+HDR := src/ast.h src/lexer.h src/parser.h src/typecheck.h src/codegen.h src/loader.h src/stdlib.h src/stdlib_tibyan.h src/runtime_text.h src/runtime_sqlite_text.h src/runtime_threads_text.h src/runtime_pdf_text.h src/runtime_ocr_text.h src/runtime_tls_text.h src/editor.h src/tools.h src/diag.h src/lsp.h src/version.h
 PREFIX ?= /usr/local
 DESTDIR ?=
 BINDIR := $(DESTDIR)$(PREFIX)/bin
@@ -40,8 +40,8 @@ all: tibyan
 tibyan: $(SRC) $(HDR) VERSION
 	$(CC) $(CFLAGS) -o $@ $(SRC) -lm
 
-editor-test: src/editor.c src/lexer.c src/loader.c src/stdlib.c src/parser.c $(HDR)
-	$(CC) $(CFLAGS) -DTIBYAN_EDITOR_TEST -o $@ src/editor.c src/lexer.c src/loader.c src/stdlib.c src/parser.c -lm
+editor-test: src/editor.c src/lexer.c src/loader.c src/stdlib.c src/parser.c src/diag.c $(HDR)
+	$(CC) $(CFLAGS) -DTIBYAN_EDITOR_TEST -o $@ src/editor.c src/lexer.c src/loader.c src/stdlib.c src/parser.c src/diag.c -lm
 
 test: tibyan editor-test playground/playground
 	./editor-test
@@ -53,6 +53,7 @@ test: tibyan editor-test playground/playground
 	sh tests/web_layer_test.sh ./tibyan
 	sh tests/websocket_test.sh ./tibyan
 	sh tests/connect_layer_test.sh ./tibyan
+	sh tests/lsp_test.sh ./tibyan
 	@if command -v python3 >/dev/null 2>&1; then python3 tools/check_reference.py; \
 	 else echo "skip - مرجع الدوال (لا python3)"; fi
 	sh tests/playground_test.sh ./tibyan

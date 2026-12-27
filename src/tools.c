@@ -791,6 +791,21 @@ static int fmt_diff_report(const char *path, const char *src,
     fprintf(stderr, "الإصلاح: شغّل tibyan fmt %s\n", path);
     return diffs;
 }
+/* تنسيق نص في الذاكرة (خادم اللغة): يعيد نصًا منسّقًا بمخصص عادي
+   يحرره المستدعي، أو NULL إن تعذّر مسح الملف. لا يكتب شيئًا. */
+char *tool_fmt_text(const char *src) {
+    FTokList l = {0};
+    if (!fmt_scan(src, &l)) { ftok_free(&l); return NULL; }
+    char *formatted = fmt_print(&l);
+    ftok_free(&l);
+    if (!formatted) return NULL;
+    size_t n = strlen(formatted) + 1;
+    char *out = malloc(n);
+    if (out) memcpy(out, formatted, n);
+    tibyan_xfree(formatted);
+    return out;
+}
+
 int tool_fmt_check_report(const char *path) {
     char *src = read_file_raw(path);
     if (!src) return 0;

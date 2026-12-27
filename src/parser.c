@@ -1,4 +1,5 @@
 #include "parser.h"
+#include "diag.h"
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +23,19 @@ typedef struct {
 } Parser;
 static void parse_error(Parser *p, const char *file, int line,
                         const char *what, const char *fix) {
+    /* خادم اللغة: يُسجَّل الخطأ ويُستأنف من حد الجملة التالية، حتى ثلاثة
+       أخطاء في الملف، ثم يُقفز إلى المستدعي ليكمل بالمدقق */
+    if (tibn_diag_active()) {
+        Token *here = &p->toks[p->pos];
+        int col = (here->line == line) ? here->col : 0;
+        tibn_diag_add(TBN_SEV_ERROR, file, line > 0 ? line : 1, col, what, fix);
+        p->errors++;
+        if (p->errors >= 3 || !p->recover) {
+            if (tibn_diag_jmp()) longjmp(*tibn_diag_jmp(), 1);
+        }
+        p->depth = p->recover->depth;
+        longjmp(p->recover->jb, 1);
+    }
     if (!p->recover) tibyan_error(file, line, what, fix);
     char ln[64];
     tibyan_arabic_number(line > 0 ? line : 1, ln, sizeof ln);
@@ -134,12 +148,14 @@ static Expr *new_expr(ExprKind k, Token *t) {
     Expr *e = tibyan_xmalloc(sizeof *e);
     memset(e, 0, sizeof *e);
     e->kind = k; e->type = TY_UNKNOWN; e->file = t->file; e->line = t->line;
+    e->col = t->col;
     return e;
 }
 static Stmt *new_stmt(StmtKind k, Token *t) {
     Stmt *s = tibyan_xmalloc(sizeof *s);
     memset(s, 0, sizeof *s);
-    s->kind = k; s->file = t->file; s->line = t->line; s->decl_type = TY_UNKNOWN;
+    s->kind = k; s->file = t->file; s->line = t->line; s->col = t->col;
+    s->decl_type = TY_UNKNOWN;
     return s;
 }
 static void expr_add_arg(Expr *e, Expr *a) {
@@ -924,6 +940,7 @@ static Func *parse_func(Parser *p) {
             f->params[f->nparams].type_name = ptn;
             f->params[f->nparams].file = pn->file;
             f->params[f->nparams].line = pn->line;
+            f->params[f->nparams].col = pn->col;
             f->nparams++;
             if (!accept(p, TK_COMMA)) break;
         }
@@ -1080,7 +1097,9 @@ Program *parse_tokens(TokenList toks) {
             while (*stail) stail = &(*stail)->next;
         }
     }
-    if (p.errors > 0) {
+    /* في وضع خادم اللغة نكمل بالشجرة الناقصة بدل الخروج: المحرر يحتاج
+       التشخيصات لا موت الخادم */
+    if (p.errors > 0 && !tibn_diag_active()) {
         char en[64];
         tibyan_arabic_number(p.errors, en, sizeof en);
         fprintf(stderr, "توقف: %s من أخطاء الصياغة في الملف، صحّحها ثم أعد المحاولة\n", en);

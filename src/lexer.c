@@ -1,4 +1,5 @@
 #include "lexer.h"
+#include "diag.h"
 #include <ctype.h>
 #include <errno.h>
 #include <math.h>
@@ -82,6 +83,12 @@ void tibyan_arabic_number(long long v, char *out, size_t cap) {
     if (cap) out[w] = 0;
 }
 void tibyan_error(const char *file, int line, const char *what, const char *fix) {
+    /* خادم اللغة يجمع الأخطاء بدل الموت عند أولها */
+    if (tibn_diag_active() && tibn_diag_jmp()) {
+        int ln = line > 0 ? line : 1;
+        tibn_diag_add(TBN_SEV_ERROR, file, ln, tibn_diag_hint_col(ln), what, fix);
+        longjmp(*tibn_diag_jmp(), 1);
+    }
     char ln[64]; tibyan_arabic_number(line > 0 ? line : 1, ln, sizeof ln);
     fprintf(stderr, "خطأ في ملف «%s»، في السطر %s: %s\nالإصلاح: %s\n",
             file ? file : "?", ln, what, fix);
@@ -191,7 +198,26 @@ const char *token_kind_ar(TokenKind k) {
    الأقواس القديم مقروءًا لأداة الترحيل وإن رُفض قبل التشغيل. */
 static int lex_bracket_depth = 0;
 static bool lex_line_has_tokens = false;
+/* موضع الرمز الحالي بالبايت داخل المصدر، وعمود بدايته بوحدات UTF-16
+   (ما يتوقعه LSP). يُحسب مرة لكل رمز من بداية سطره. */
+static const char *lex_src = NULL;
+static size_t lex_off = 0;
+static int lex_col_at(const char *src, size_t off) {
+    size_t start = off;
+    int col = 1;
+    if (!src) return col;
+    while (start > 0 && src[start - 1] != '\n') start--;
+    for (size_t k = start; k < off;) {
+        unsigned char c = (unsigned char)src[k];
+        int len = (c < 0x80) ? 1 : ((c & 0xE0) == 0xC0) ? 2
+                : ((c & 0xF0) == 0xE0) ? 3 : 4;
+        col += (len == 4) ? 2 : 1; /* ما فوق BMP وحدتان في UTF-16 */
+        k += (size_t)len;
+    }
+    return col;
+}
 static void push(TokenList *l, Token t) {
+    t.col = lex_col_at(lex_src, lex_off);
     if (l->n == l->cap) {
         l->cap = l->cap ? l->cap * 2 : 64;
         l->toks = tibyan_xrealloc(l->toks, l->cap * sizeof(Token));
@@ -419,6 +445,7 @@ TokenList lex_source(const char *file, const char *src) {
     TokenList l = {0};
     const unsigned char *s = (const unsigned char *)src;
     size_t i = 0;
+    lex_src = src; lex_off = 0;
     int line = 1;
     lex_bracket_depth = 0;
     lex_line_has_tokens = false;
@@ -429,6 +456,8 @@ TokenList lex_source(const char *file, const char *src) {
     if (s[0] == 0xEF && s[1] == 0xBB && s[2] == 0xBF) i = 3;
     while (s[i]) {
         unsigned char c = s[i];
+        lex_off = i;
+        if (tibn_diag_active()) tibn_diag_hint(line, lex_col_at(src, i));
         if (at_line_start && lex_bracket_depth == 0) {
             /* قياس المسافة البادئة في أول السطر المنطقي */
             size_t j = i; int col = 0; bool has_tab = false; int tab_col = 0;
@@ -769,4 +798,14 @@ TokenList lex_source(const char *file, const char *src) {
     eof.kind = TK_EOF; eof.file = file; eof.line = line; eof.type = TY_UNKNOWN;
     push(&l, eof);
     return l;
+}
+
+/* وصول للكلمات المحجوزة من خارج المحلل (إكمال خادم اللغة) */
+size_t tibyan_keyword_count(void) {
+    size_t n = 0;
+    while (KEYWORDS[n].kw) n++;
+    return n;
+}
+const char *tibyan_keyword_at(size_t i) {
+    return i < tibyan_keyword_count() ? KEYWORDS[i].kw : NULL;
 }

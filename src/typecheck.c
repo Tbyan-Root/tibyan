@@ -1,7 +1,9 @@
 #include "typecheck.h"
+#include "diag.h"
 #include "lexer.h"
 #include "parser.h"
 #include "stdlib.h"
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,6 +80,8 @@ static Var *lookup(Checker *c, const char *name) {
 
 static Type check_expr(Checker *c, Expr *e) {
     Type t = TY_UNKNOWN;
+    /* أحدث تعبير يُفحص هو أقرب موضع للخطأ القادم */
+    tibn_diag_hint(e->line, e->col);
     switch (e->kind) {
     case EX_INT: t = TY_INT; break;
     case EX_DOUBLE: t = TY_DOUBLE; break;
@@ -470,8 +474,9 @@ static void check_block_scoped(Checker *c, Stmt *body) {
     c->vars = saved;
 }
 
-static void check_stmts(Checker *c, Stmt *s) {
-    for (; s; s = s->next) {
+static void check_one_stmt(Checker *c, Stmt *s) {
+    tibn_diag_hint(s->line, s->col);
+    {
         switch (s->kind) {
         case ST_VAR: {
             Var *existing = lookup(c, s->name);
@@ -743,6 +748,37 @@ static void check_stmts(Checker *c, Stmt *s) {
     }
 }
 
+/* المرور على العبارات. في وضع خادم اللغة كل عبارة نقطة استرداد: خطأ في
+   واحدة يُسجَّل ويُكمَل بالتي بعدها، بدل التوقف عند أول خطأ في الملف.
+   نطاق المتغيرات وعمق الكتل يُستعادان بعد كل قفزة حتى لا يتسرّب تعريف. */
+static void check_stmts(Checker *c, Stmt *head) {
+    Stmt *volatile s = head;
+    while (s) {
+        Stmt *next = s->next;
+        if (tibn_diag_active()) {
+            TbnDiagFrame frame;
+            int volatile depth = c->depth, loop = c->loop_depth,
+                           sw = c->switch_depth;
+            Var *volatile vars = c->vars;
+            volatile bool recovered = false;
+            tibn_diag_hint(s->line, 0);
+            tibn_diag_push_frame(&frame);
+            if (setjmp(frame.jb) != 0) recovered = true;
+            else check_one_stmt(c, s);
+            tibn_diag_pop_frame(&frame);
+            /* الاستعادة عند القفزة وحدها: في المسار السليم تعريفات
+               العبارة تبقى للعبارات التالية، وإلا اختفت كل متغيرات النطاق */
+            if (recovered) {
+                c->depth = depth; c->loop_depth = loop; c->switch_depth = sw;
+                c->vars = vars;
+            }
+        } else {
+            check_one_stmt(c, s);
+        }
+        s = next;
+    }
+}
+
 static void add_globals(Checker *c) {
     for (EnumDecl *ed = c->prog->enums; ed; ed = ed->next)
         for (size_t i = 0; i < ed->nvalues; i++)
@@ -785,7 +821,7 @@ void typecheck_program(Program *prog) {
             }
         }
     }
-    for (Func *f = prog->funcs; f; f = f->next) {
+    for (Func *volatile f = prog->funcs; f; f = f->next) {
         if (f->extern_symbol) {
             if (f->ret == TY_LIST || f->ret == TY_ANY || f->ret == TY_MAP || f->ret == TY_STRUCT)
                 tibyan_error(f->file, f->line,
@@ -800,6 +836,7 @@ void typecheck_program(Program *prog) {
             continue;
         }
         Checker c = {prog, NULL, f->ret, f->ret_type_name, f->name, 0, 0, 0};
+        tibn_diag_hint(f->line, 0);
         add_globals(&c);
         check_type_exists(&c, f->file, f->line, f->ret, f->ret_type_name);
         for (size_t i = 0; i < f->nparams; i++) {
@@ -809,21 +846,30 @@ void typecheck_program(Program *prog) {
                 if (tibyan_name_eq(f->params[j].name, f->params[i].name))
                     tibyan_error(f->params[i].file, f->params[i].line,
                                  "اسم معامل مكرر", "اختر أسماء مختلفة للمعاملات");
+            tibn_diag_hint(f->params[i].line, f->params[i].col);
             check_type_exists(&c, f->params[i].file, f->params[i].line,
                               f->params[i].type, f->params[i].type_name);
             add_var(&c, f->params[i].name, f->params[i].type,
                     f->params[i].type_name, false);
         }
-        check_stmts(&c, f->body);
-        if (f->ret != TY_VOID && f->ret != TY_ANY &&
-            !stmts_always_return(f->body)) {
-            char msg[512];
-            snprintf(msg, sizeof msg,
-                     "الدالة %s يجب أن تُرجع قيمة من نوع %s على كل مسار، "
-                     "لكنها قد تنتهي دون «الراجع»",
-                     f->name, type_name_ar(f->ret));
-            tibyan_error(f->file, f->line, msg,
-                         "أضف «أرجع قيمة» في نهاية الدالة أو في كل فرع من فروعها");
+        Func *volatile ff = f;
+        {
+            TbnDiagFrame frame;
+            tibn_diag_push_frame(&frame);
+            if (!tibn_diag_active() || setjmp(frame.jb) == 0) {
+                check_stmts(&c, ff->body);
+                if (ff->ret != TY_VOID && ff->ret != TY_ANY &&
+                    !stmts_always_return(ff->body)) {
+                    char msg[512];
+                    snprintf(msg, sizeof msg,
+                             "الدالة %s يجب أن تُرجع قيمة من نوع %s على كل مسار، "
+                             "لكنها قد تنتهي دون «الراجع»",
+                             ff->name, type_name_ar(ff->ret));
+                    tibyan_error(ff->file, ff->line, msg,
+                                 "أضف «أرجع قيمة» في نهاية الدالة أو في كل فرع من فروعها");
+                }
+            }
+            tibn_diag_pop_frame(&frame);
         }
     }
     Checker main_c = {prog, NULL, TY_VOID, NULL, NULL, 0, 0, 0};

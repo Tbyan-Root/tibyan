@@ -1,0 +1,40 @@
+{
+  "comments": {
+    "lineComment": "#",
+    "blockComment": ["/*", "*/"]
+  },
+  "brackets": [
+    ["{", "}"],
+    ["[", "]"],
+    ["(", ")"]
+  ],
+  "autoClosingPairs": [
+    { "open": "{", "close": "}" },
+    { "open": "[", "close": "]" },
+    { "open": "(", "close": ")" },
+    { "open": "\"", "close": "\"", "notIn": ["string", "comment"] }
+  ],
+  "surroundingPairs": [
+    ["{", "}"],
+    ["[", "]"],
+    ["(", ")"],
+    ["\"", "\""]
+  ],
+  "wordPattern": "[\\p{L}\\p{N}_]+",
+  "indentationRules": {
+    "increaseIndentPattern": "^\\s*[^#\\s].*:\\s*(?:#.*)?$",
+    "decreaseIndentPattern": "^\\s*$"
+  },
+  "onEnterRules": [
+    {
+      "beforeText": "^\\s*[^#\\s].*:\\s*(?:#.*)?$",
+      "action": { "indent": "increase" }
+    }
+  ],
+  "folding": {
+    "markers": {
+      "start": "^\\s*#\\s*منطقة",
+      "end": "^\\s*#\\s*نهاية_المنطقة"
+    }
+  }
+}
