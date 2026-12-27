@@ -8,7 +8,8 @@
 static const char *LIBS[] = {
     "نظام", "ملفات", "نصوص", "مجموعات", "شبكة", "بيانات", "تشفير", "وقت", "حساب",
     "رياضيات", "رسوميات", "واجهات", "ويب", "خادم", "مقبس_ويب", "تخزين", "قاعدة", "خيوط", "بي_دي_إف", "تعرف_النص",
-    "متعدد_الأجزاء", "توجيه", "كوكيز", "جلسات", "ملفات_ثابتة", "اختبار", NULL
+    "متعدد_الأجزاء", "توجيه", "كوكيز", "جلسات", "ملفات_ثابتة", "اختبار",
+    "بايتات", NULL
 };
 
 bool tibyan_is_stdlib(const char *name) {
@@ -153,6 +154,11 @@ static const Builtin BUILTINS[] = {
     B("خيوط", "قناة_استقبل", "tbn_queue_recv", TY_STRING, TY_INT),
     B("خيوط", "قناة_أغلق", "tbn_queue_close", TY_BOOL, TY_INT),
     B("بيانات", "سطر_بيانات", "tbn_csv_line", TY_LIST, TY_STRING),
+    /* بايتات: الأعداد ↔ بايتات بترتيب معلوم، لملفات CAD والصور */
+    B("بايتات", "بايتات_من_عدد", "tbn_bytes_from_int", TY_STRING, TY_INT, TY_INT, TY_STRING),
+    B("بايتات", "عدد_من_بايتات", "tbn_int_from_bytes", TY_INT, TY_STRING, TY_INT, TY_INT, TY_STRING),
+    B("بايتات", "بايتات_من_عشري", "tbn_bytes_from_double", TY_STRING, TY_DOUBLE, TY_INT, TY_STRING),
+    B("بايتات", "عشري_من_بايتات", "tbn_double_from_bytes", TY_DOUBLE, TY_STRING, TY_INT, TY_INT, TY_STRING),
     /* تشفير */
     B("تشفير", "بصمة_شا256", "tbn_sha256_hex", TY_STRING, TY_STRING),
     B("تشفير", "عشوائي_آمن", "tbn_random_hex", TY_STRING, TY_INT),

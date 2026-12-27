@@ -1263,6 +1263,127 @@ static TBN_UNUSED TbnString *tbn_str_trim(TbnString *s) {
     return tbn_str_new_len(s->data + a, b - a);
 }
 
+/* ---------- بايتات: الأعداد إلى بايتات والعكس ----------
+   ترتيب البايتات وترميز IEEE-754 تفصيلان لا يصح تركهما للتخمين: DXF
+   والصور والملفات الثنائية تكتب الأعداد بايتًا بايتًا بترتيب معروف.
+   النص في تبيان سلسلة بايتات بطول معلوم، فبايت الصفر داخله بايت عادي
+   لا نهاية نص، ولا يُقصّ منه شيء في هذه الدوال. */
+static TBN_UNUSED bool tbn_bytes_little(TbnString *order) {
+    if (!order) tbn_null_error();
+    if (strcmp(order->data, "صغير") == 0) return true;
+    if (strcmp(order->data, "كبير") == 0) return false;
+    {
+        char msg[512];
+        snprintf(msg, sizeof msg, "ترتيب بايتات غير معروف: «%s»", order->data);
+        tbn_runtime_error(msg, "اكتب \"صغير\" (little-endian) أو \"كبير\" (big-endian)");
+    }
+    return true; /* لا يُوصل: الخطأ لا يرجع */
+}
+static TBN_UNUSED void tbn_bytes_check_count(int64_t nbytes) {
+    if (nbytes >= 1 && nbytes <= 8) return;
+    {
+        char msg[256];
+        snprintf(msg, sizeof msg,
+                 "عدد بايتات غير صالح: %" PRId64 "، والمسموح من ١ إلى ٨", nbytes);
+        tbn_runtime_error(msg, "مرّر عددًا من البايتات بين ١ و٨: ١ أو ٢ أو ٤ أو ٨ هي الشائع");
+    }
+}
+static TBN_UNUSED TbnString *tbn_bytes_pack(uint64_t u, int64_t nbytes, bool le) {
+    char buf[8];
+    for (int64_t i = 0; i < nbytes; i++) {
+        int64_t shift = le ? i : (nbytes - 1 - i);
+        buf[i] = (char)((u >> (8 * shift)) & 0xFFu);
+    }
+    return tbn_str_new_len(buf, (size_t)nbytes);
+}
+/* عدد صحيح ← بايتاته. السالب يُكتب بمكمّل الاثنين في نفس عدد البايتات،
+   فإن لم يتسع له العدد فالنتيجة هي بايتاته السفلى وحدها كما في C. */
+static TBN_UNUSED TbnString *tbn_bytes_from_int(int64_t v, int64_t nbytes, TbnString *order) {
+    bool le = tbn_bytes_little(order);
+    tbn_bytes_check_count(nbytes);
+    return tbn_bytes_pack((uint64_t)v, nbytes, le);
+}
+/* بايتات ← عدد صحيح مع تمديد الإشارة: ٢ بايت فيهما 0xFF 0xFE تعطي -٢. */
+static TBN_UNUSED int64_t tbn_int_from_bytes(TbnString *s, int64_t from, int64_t nbytes,
+                                            TbnString *order) {
+    bool le = tbn_bytes_little(order);
+    if (!s) tbn_null_error();
+    tbn_bytes_check_count(nbytes);
+    if (from < 0 || (uint64_t)from + (uint64_t)nbytes > (uint64_t)s->len) {
+        char msg[512];
+        snprintf(msg, sizeof msg,
+                 "مقطع بايتات خارج النص: من %" PRId64 " وعدد البايتات %" PRId64
+                 "، وطول النص %zu بايت", from, nbytes, s->len);
+        tbn_runtime_error(msg, "تأكد أن «من + عدد_البايتات» لا يتجاوز طول النص");
+    }
+    uint64_t u = 0;
+    for (int64_t i = 0; i < nbytes; i++) {
+        int64_t idx = le ? (from + nbytes - 1 - i) : (from + i);
+        u = (u << 8) | (uint64_t)(unsigned char)s->data[idx];
+    }
+    if (nbytes < 8) {
+        uint64_t bits = (uint64_t)nbytes * 8;
+        uint64_t sign = 1ULL << (bits - 1);
+        if (u & sign) u |= ~((1ULL << bits) - 1);
+    }
+    return (int64_t)u;
+}
+/* عشري ← بايتاته بترميز IEEE-754: ٤ بايت Float32 أو ٨ بايت Float64. */
+static TBN_UNUSED TbnString *tbn_bytes_from_double(double v, int64_t nbytes, TbnString *order) {
+    bool le = tbn_bytes_little(order);
+    if (nbytes == 4) {
+        float f = (float)v;
+        uint32_t u = 0;
+        memcpy(&u, &f, sizeof u);
+        return tbn_bytes_pack((uint64_t)u, 4, le);
+    }
+    if (nbytes == 8) {
+        uint64_t u = 0;
+        memcpy(&u, &v, sizeof u);
+        return tbn_bytes_pack(u, 8, le);
+    }
+    {
+        char msg[256];
+        snprintf(msg, sizeof msg,
+                 "عدد بايتات العشري %" PRId64 " غير مدعوم", nbytes);
+        tbn_runtime_error(msg, "العشري يُكتب في ٤ بايتات (Float32) أو ٨ بايتات (Float64)");
+    }
+    return tbn_str_new_len("", 0);
+}
+/* بايتات ← عشري: نفس الترميزين، والعكس يرجّع القيمة كما كتبها كاتبها. */
+static TBN_UNUSED double tbn_double_from_bytes(TbnString *s, int64_t from, int64_t nbytes,
+                                               TbnString *order) {
+    bool le = tbn_bytes_little(order);
+    if (!s) tbn_null_error();
+    if (nbytes != 4 && nbytes != 8) {
+        char msg[256];
+        snprintf(msg, sizeof msg,
+                 "عدد بايتات العشري %" PRId64 " غير مدعوم", nbytes);
+        tbn_runtime_error(msg, "العشري يُقرأ من ٤ بايتات (Float32) أو ٨ بايتات (Float64)");
+    }
+    if (from < 0 || (uint64_t)from + (uint64_t)nbytes > (uint64_t)s->len) {
+        char msg[512];
+        snprintf(msg, sizeof msg,
+                 "مقطع بايتات خارج النص: من %" PRId64 " وعدد البايتات %" PRId64
+                 "، وطول النص %zu بايت", from, nbytes, s->len);
+        tbn_runtime_error(msg, "تأكد أن «من + عدد_البايتات» لا يتجاوز طول النص");
+    }
+    uint64_t u = 0;
+    for (int64_t i = 0; i < nbytes; i++) {
+        int64_t idx = le ? (from + nbytes - 1 - i) : (from + i);
+        u = (u << 8) | (uint64_t)(unsigned char)s->data[idx];
+    }
+    if (nbytes == 4) {
+        uint32_t u32 = (uint32_t)u;
+        float f = 0;
+        memcpy(&f, &u32, sizeof f);
+        return (double)f;
+    }
+    double d = 0;
+    memcpy(&d, &u, sizeof d);
+    return d;
+}
+
 /* ---------- مجموعات ---------- */
 static TBN_UNUSED int64_t tbn_list_len(TbnList *l) { if (!l) tbn_null_error(); return (int64_t)l->len; }
 static TBN_UNUSED void tbn_list_push(TbnList *l, TbnValue v) { tbn_list_push_raw(l, v); }
