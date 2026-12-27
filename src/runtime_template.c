@@ -22,6 +22,7 @@
 #include <conio.h>
 #else
 #include <unistd.h>
+#include <errno.h>
 #include <limits.h>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -1955,7 +1956,7 @@ typedef socklen_t tbn_socklen;
 
 /* مخزون السطر: قد يصل أكثر من سطر في قراءة واحدة، فنحفظ الزائد للنداء التالي */
 #define TBN_SOCK_LINES 16
-typedef struct { int64_t fd; char *buf; size_t len, pos; } TbnSockLine;
+typedef struct { int64_t fd; char *buf; size_t len, pos; int64_t chunk_left; bool chunked; } TbnSockLine;
 static TbnSockLine tbn_sock_lines[TBN_SOCK_LINES];
 
 /* نقل بديل: وحدة TLS تسجّل مقابضها هنا، فتمرّ قراءة المقبس وكتابته وغلقُه
@@ -1987,6 +1988,8 @@ static TbnSockLine *tbn_sock_slot(int64_t fd) {
             tbn_sock_lines[i].buf = NULL;
             tbn_sock_lines[i].len = 0;
             tbn_sock_lines[i].pos = 0;
+            tbn_sock_lines[i].chunk_left = 0;
+            tbn_sock_lines[i].chunked = false;
             return &tbn_sock_lines[i];
         }
     return &tbn_sock_lines[0];
@@ -2042,6 +2045,8 @@ static TBN_UNUSED void tbn_sock_close(int64_t fd) {
             tbn_sock_lines[i].buf = NULL;
             tbn_sock_lines[i].len = 0;
             tbn_sock_lines[i].pos = 0;
+            tbn_sock_lines[i].chunk_left = 0;
+            tbn_sock_lines[i].chunked = false;
             tbn_sock_lines[i].fd = 0;
         }
 #ifdef _WIN32
@@ -2215,6 +2220,271 @@ static TBN_UNUSED TbnString *tbn_sock_recv(int64_t fd) {
         }
         s->len += (size_t)r;
     }
+}
+
+/* ---------- سطر بحالة، وفكّ التقطيع، وUDP، وأسماء DNS ----------
+   استقبل_نص ترجع "" عند السطر الفارغ وعند نهاية الاتصال معًا، وهذا يفسد
+   كل بروتوكول يعتبر السطر الفارغ فاصلًا: رؤوس HTTP، وأحداث SSE. الدوال
+   هنا ترجع مع السطر «وصل»، فيعرف القارئ الفرق بلا تخمين. */
+
+/* يملأ مخزون المقبس، ويعيد -1 عند نهاية الاتصال أو انتهاء المهلة */
+static TBN_UNUSED int64_t tbn_sock_fill(int64_t fd, TbnSockLine *s) {
+    if (s->pos > 0) {
+        if (s->pos < s->len) memmove(s->buf, s->buf + s->pos, s->len - s->pos);
+        s->len -= s->pos;
+        s->pos = 0;
+    }
+    size_t cap = s->len + 4096;
+    if (s->buf) s->buf = (char *)tbn_xrealloc(s->buf, cap + 1);
+    else s->buf = (char *)tbn_xmalloc(cap + 1);
+    int64_t r = tbn_sock_read_raw(fd, s->buf + s->len, 4096);
+    if (r <= 0) return -1;
+    s->len += (size_t)r;
+    return r;
+}
+
+/* بايت واحد خام من المخزون، أو -1 عند الانتهاء */
+static TBN_UNUSED int tbn_sock_byte_raw(int64_t fd, TbnSockLine *s) {
+    if (s->pos >= s->len && tbn_sock_fill(fd, s) < 0) return -1;
+    return (unsigned char)s->buf[s->pos++];
+}
+
+/* حجم القطعة التالية في transfer-encoding: chunked بصيغة ست عشرية، أو -1.
+   امتدادات القطعة بعد «؛» تُتجاهل، والقطعة الأخيرة حجمها صفر. */
+static TBN_UNUSED int64_t tbn_sock_chunk_len(int64_t fd, TbnSockLine *s) {
+    int c;
+    /* نتجاوز CRLF الذي يلي بيانات القطعة السابقة */
+    do { c = tbn_sock_byte_raw(fd, s); } while (c == '\r' || c == '\n');
+    if (c < 0) return -1;
+    int64_t size = 0;
+    int digits = 0;
+    while (c >= 0 && c != '\n') {
+        if (c == ';') {
+            while ((c = tbn_sock_byte_raw(fd, s)) >= 0 && c != '\n') { }
+            break;
+        }
+        if (c == '\r') { c = tbn_sock_byte_raw(fd, s); continue; }
+        int v;
+        if (c >= '0' && c <= '9') v = c - '0';
+        else if (c >= 'a' && c <= 'f') v = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') v = c - 'A' + 10;
+        else return -1;
+        if (size > (1LL << 40)) return -1;
+        size = (size << 4) + v;
+        digits++;
+        c = tbn_sock_byte_raw(fd, s);
+    }
+    return digits > 0 ? size : -1;
+}
+
+/* بايت واحد من الجسم، مع فكّ التقطيع إن كان مفعّلًا على المقبس */
+static TBN_UNUSED int tbn_sock_byte(int64_t fd, TbnSockLine *s) {
+    if (s->chunked) {
+        while (s->chunk_left == 0) {
+            int64_t n = tbn_sock_chunk_len(fd, s);
+            if (n <= 0) return -1;
+            s->chunk_left = n;
+        }
+        int c = tbn_sock_byte_raw(fd, s);
+        if (c < 0) return -1;
+        s->chunk_left--;
+        return c;
+    }
+    return tbn_sock_byte_raw(fd, s);
+}
+
+/* يفعّل أو يلغي فكّ التقطيع على مقبس: بعد قراءة الرؤوس، إن أعلن الخادم
+   transfer-encoding: chunked، فالقراءة التالية للجسم تفكّ القطع بنفسها. */
+static TBN_UNUSED void tbn_sock_chunked(int64_t fd, bool on) {
+    TbnSockLine *s = tbn_sock_slot(fd);
+    s->chunked = on;
+    s->chunk_left = 0;
+}
+
+/* مهلة الاستقبال على أي مقبس بالمللي ثانية: ٠ تعني انتظارًا بلا حد */
+static TBN_UNUSED void tbn_sock_set_timeout(int64_t fd, int64_t ms) {
+    if (fd <= 0)
+        tbn_runtime_error("مقبس غير صالح", "افتح المقبس أولًا ثم اضبط مهلته");
+    if (ms < 0) ms = 0;
+#ifdef _WIN32
+    DWORD v = (DWORD)ms;
+    setsockopt((SOCKET)fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&v, sizeof v);
+#else
+    struct timeval tv;
+    tv.tv_sec = (time_t)(ms / 1000);
+    tv.tv_usec = (suseconds_t)((ms % 1000) * 1000);
+    setsockopt((int)fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+#endif
+}
+
+/* سطر واحد بلا CRLF، ومع «وصل»: خطأ يعني انتهى الاتصال أو انتهت المهلة.
+   سطر فارغ مع وصل=صح هو سطر فارغ حقيقي، لا نهاية اتصال. */
+static TBN_UNUSED TbnMap *tbn_sock_read_line(int64_t fd) {
+    TbnSockLine *s = tbn_sock_slot(fd);
+    size_t cap = 256, len = 0;
+    char *buf = (char *)tbn_xmalloc(cap);
+    bool ended = false;
+    for (;;) {
+        int c = tbn_sock_byte(fd, s);
+        if (c < 0) break;
+        if (c == '\n') { ended = true; break; }
+        if (len + 2 > cap) {
+            cap *= 2;
+            buf = (char *)tbn_xrealloc(buf, cap);
+        }
+        buf[len++] = (char)c;
+    }
+    if (len > 0 && buf[len - 1] == '\r') len--;
+    TbnMap *out = tbn_map_new();
+    TbnString *k = tbn_str_new("السطر");
+    TbnString *v = tbn_str_new_len(buf, len);
+    tbn_map_set(out, k, tbn_val_str(v));
+    tbn_str_release(k);
+    tbn_str_release(v);
+    k = tbn_str_new("وصل");
+    tbn_map_set(out, k, tbn_val_bool(ended));
+    tbn_str_release(k);
+    free(buf);
+    return out;
+}
+
+/* ---------- UDP: حزمة واحدة، بلا اتصال ولا ترتيب ---------- */
+
+/* يفتح مقبس UDP ويحجزه على المنفذ: ٠ = منفذ حر يختاره النظام.
+   المهلة الافتراضية ٥ ثوانٍ، وتُغيَّر بـشبكة_مهلة_مقبس. */
+static TBN_UNUSED int64_t tbn_sock_udp_open(int64_t port) {
+#ifdef _WIN32
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+        tbn_runtime_error("تعذر بدء الشبكة", "تأكد من اتصال الشبكة ثم حاول مرة أخرى");
+#endif
+    int fd = (int)socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0)
+        tbn_runtime_error("تعذر فتح مقبس UDP", "قد تكون الشبكة مغلقة أو المنفذ محجوزًا");
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    a.sin_port = htons((unsigned short)port);
+    if (bind(fd, (struct sockaddr *)&a, sizeof a) != 0) {
+        tbn_sock_close(fd);
+        tbn_runtime_error("تعذر حجز منفذ UDP",
+            "اختر منفذًا آخر، أو اكتب ٠ ليختار النظام منفذًا حرًا");
+    }
+    tbn_sock_set_timeout(fd, 5000);
+    return (int64_t)fd;
+}
+
+/* يرسل حزمة UDP إلى مضيف (اسم أو عنوان) ومنفذ. يعيد صح لو أُرسلت كاملة. */
+static TBN_UNUSED bool tbn_sock_udp_send(int64_t fd, TbnString *host, int64_t port, TbnString *data) {
+    if (!host || !data) tbn_null_error();
+    char pbuf[16];
+    snprintf(pbuf, sizeof pbuf, "%d", (int)port);
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    if (getaddrinfo(host->data, pbuf, &hints, &res) != 0)
+        tbn_runtime_error("تعذر حل اسم المضيف", "تأكد من اسم المضيف ومن اتصال الشبكة");
+    int64_t sent = -1;
+    for (struct addrinfo *p = res; p; p = p->ai_next) {
+        sent = (int64_t)sendto((int)fd, data->data, data->len, 0, p->ai_addr, (tbn_socklen)p->ai_addrlen);
+        if (sent >= 0) break;
+    }
+    freeaddrinfo(res);
+    return sent == (int64_t)data->len;
+}
+
+/* يستقبل حزمة واحدة: وصل=خطأ عند انتهاء المهلة أو انقطاع الشبكة.
+   الحد أقصى حجم للحزمة بالبايتات (حتى ٦٥٥٣٥، وهو أقصى حزمة UDP). */
+static TBN_UNUSED TbnMap *tbn_sock_udp_recv(int64_t fd, int64_t max) {
+    if (max <= 0 || max > 65535) max = 65535;
+    char *buf = (char *)tbn_xmalloc((size_t)max + 1);
+    struct sockaddr_storage from;
+    tbn_socklen fl = sizeof from;
+    int64_t got;
+    do {
+        fl = sizeof from;
+        got = (int64_t)recvfrom((int)fd, buf, (size_t)max, 0, (struct sockaddr *)&from, &fl);
+    } while (got < 0 && errno == EINTR);
+    char host[NI_MAXHOST] = "";
+    int64_t port = 0;
+    if (got >= 0)
+        getnameinfo((struct sockaddr *)&from, fl, host, sizeof host, NULL, 0, NI_NUMERICHOST);
+    if (got >= 0 && from.ss_family == AF_INET)
+        port = (int64_t)ntohs(((struct sockaddr_in *)&from)->sin_port);
+    else if (got >= 0 && from.ss_family == AF_INET6)
+        port = (int64_t)ntohs(((struct sockaddr_in6 *)&from)->sin6_port);
+    TbnMap *out = tbn_map_new();
+    TbnString *k = tbn_str_new("وصل");
+    tbn_map_set(out, k, tbn_val_bool(got >= 0));
+    tbn_str_release(k);
+    k = tbn_str_new("البيانات");
+    TbnString *v = tbn_str_new_len(buf, got > 0 ? (size_t)got : 0);
+    tbn_map_set(out, k, tbn_val_str(v));
+    tbn_str_release(k);
+    tbn_str_release(v);
+    k = tbn_str_new("المضيف");
+    v = tbn_str_new(host);
+    tbn_map_set(out, k, tbn_val_str(v));
+    tbn_str_release(k);
+    tbn_str_release(v);
+    k = tbn_str_new("المنفذ");
+    tbn_map_set(out, k, tbn_val_int(port));
+    tbn_str_release(k);
+    free(buf);
+    return out;
+}
+
+/* ---------- أسماء DNS: getaddrinfo للذهاب، وgetnameinfo للعودة ---------- */
+
+/* يحل اسم مضيف إلى قائمة عناوين IP: IPv4 وIPv6، بلا تكرار، بترتيب النظام.
+   فشل الحل خطأ تشغيل عربي يُلتقط بـحاول، لأن اسمًا خاطئًا يوقف الطلب كله. */
+static TBN_UNUSED TbnList *tbn_net_resolve(TbnString *host) {
+    if (!host) tbn_null_error();
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    int rc = getaddrinfo(host->data, NULL, &hints, &res);
+    if (rc != 0) {
+        char msg[512];
+        snprintf(msg, sizeof msg, "تعذر حل اسم المضيف «%.300s»", host->data);
+        tbn_runtime_error(msg, "تأكد من كتابة الاسم، ومن اتصال الشبكة أو خادم الأسماء");
+    }
+    TbnList *out = tbn_list_new();
+    for (struct addrinfo *p = res; p; p = p->ai_next) {
+        char num[NI_MAXHOST] = "";
+        if (getnameinfo(p->ai_addr, p->ai_addrlen, num, sizeof num, NULL, 0, NI_NUMERICHOST) != 0)
+            continue;
+        bool seen = false;
+        for (size_t i = 0; i < out->len; i++)
+            if (out->items[i].tag == 3 && strcmp(out->items[i].s->data, num) == 0) seen = true;
+        if (seen) continue;
+        TbnString *one = tbn_str_new(num);
+        tbn_list_push_raw(out, tbn_val_str(one));
+        tbn_str_release(one);
+    }
+    freeaddrinfo(res);
+    return out;
+}
+
+/* الحل العكسي: عنوان IP إلى اسم مضيف. يرجع "" لو لا سجل عكسي، فالاسم
+   العكسي رفاهية لا شرط: غيابه لا يوقف برنامجًا. */
+static TBN_UNUSED TbnString *tbn_net_resolve_reverse(TbnString *ip) {
+    if (!ip) tbn_null_error();
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_flags = AI_NUMERICHOST;
+    if (getaddrinfo(ip->data, NULL, &hints, &res) != 0)
+        return tbn_str_new("");
+    char name[NI_MAXHOST] = "";
+    int rc = getnameinfo(res->ai_addr, res->ai_addrlen, name, sizeof name, NULL, 0, NI_NAMEREQD);
+    freeaddrinfo(res);
+    return tbn_str_new(rc == 0 ? name : "");
 }
 
 /* ---------- رسوميات: لوحة PPM ---------- */
