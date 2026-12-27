@@ -3,7 +3,31 @@
    اللغة لا تعطي بايتًا واحدًا من نص، ولا تفكّ ضغط zlib. فهذان هما
    البدائيان الوحيدان هنا: الوصول إلى بايتات الملف، وفكّ الضغط بمكتبة zlib
    المثبّتة في النظام. لا محرك PDF في C، ولا مكتبة PDF خارجية. */
-#include <zlib.h>
+/* zlib بلا هيدرات: نفس التصريحات التي في runtime_tls.c، بحرس مشترك حتى
+   يستورد برنامج واحد «شبكة» و«بي_دي_إف» معًا فيُبنى بلا تعارض. */
+#ifndef TBN_ZLIB_DECLARED
+#define TBN_ZLIB_DECLARED
+typedef unsigned char tbn_zbyte;
+typedef unsigned int tbn_zuint;
+typedef unsigned long tbn_zulong;
+typedef struct {
+    const tbn_zbyte *next_in; tbn_zuint avail_in; tbn_zulong total_in;
+    tbn_zbyte *next_out; tbn_zuint avail_out; tbn_zulong total_out;
+    const char *msg; void *state;
+    void *(*zalloc)(void *, tbn_zuint, tbn_zuint);
+    void (*zfree)(void *, void *);
+    void *opaque;
+    int data_type; tbn_zulong adler; tbn_zulong reserved;
+} tbn_zstream;
+const char *zlibVersion(void);
+int inflateInit2_(tbn_zstream *strm, int window_bits, const char *version, int stream_size);
+int inflate(tbn_zstream *strm, int flush);
+int inflateEnd(tbn_zstream *strm);
+#define TBN_Z_OK 0
+#define TBN_Z_STREAM_END 1
+#define TBN_Z_BUF_ERROR (-5)
+#endif
+#define tbn_inflate_init2(strm, bits) inflateInit2_((strm), (bits), zlibVersion(), (int)sizeof(tbn_zstream))
 
 /* يقرأ الملف كله بايتًا كما هو، بلا تفسير ولا ترميز. فشل القراءة يعطي نصًا فارغًا. */
 static TBN_UNUSED TbnString *tbn_pdf_read_bytes(TbnString *path) {
@@ -100,27 +124,27 @@ static TBN_UNUSED TbnString *tbn_pdf_inflate(TbnString *in) {
     if (!buf) return tbn_str_new_len("", 0);
     bool ok = false;
     for (int attempt = 0; attempt < 2 && !ok; attempt++) {
-        z_stream zs;
+        tbn_zstream zs;
         memset(&zs, 0, sizeof zs);
         /* المحاولة الأولى: ترويسة zlib، والثانية: deflate خام */
-        if (inflateInit2(&zs, attempt == 0 ? 15 : -15) != Z_OK) continue;
-        zs.next_in = (Bytef *)in->data;
-        zs.avail_in = (uInt)in->len;
+        if (tbn_inflate_init2(&zs, attempt == 0 ? 15 : -15) != TBN_Z_OK) continue;
+        zs.next_in = (const tbn_zbyte *)in->data;
+        zs.avail_in = (tbn_zuint)in->len;
         n = 0;
-        int rc = Z_OK;
+        int rc = TBN_Z_OK;
         for (;;) {
             if (n + 32768 > cap) {
                 size_t ncap = cap * 2;
                 char *nb = (char *)realloc(buf, ncap);
-                if (!nb) { rc = Z_MEM_ERROR; break; }
+                if (!nb) { rc = TBN_Z_BUF_ERROR; break; }
                 buf = nb; cap = ncap;
             }
-            zs.next_out = (Bytef *)(buf + n);
-            zs.avail_out = (uInt)(cap - n);
-            rc = inflate(&zs, Z_NO_FLUSH);
+            zs.next_out = (tbn_zbyte *)(buf + n);
+            zs.avail_out = (tbn_zuint)(cap - n);
+            rc = inflate(&zs, 0);
             n = cap - zs.avail_out;
-            if (rc == Z_STREAM_END) { ok = true; break; }
-            if (rc != Z_OK) break;
+            if (rc == TBN_Z_STREAM_END) { ok = true; break; }
+            if (rc != TBN_Z_OK) break;
             if (zs.avail_in == 0 && zs.avail_out != 0) break;
         }
         inflateEnd(&zs);
