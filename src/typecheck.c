@@ -35,13 +35,31 @@ static StructDecl *find_struct(Program *prog, const char *name) {
         if (tibyan_name_eq(sd->name, name)) return sd;
     return NULL;
 }
+static EnumDecl *find_enum(Program *prog, const char *name) {
+    if (!name) return NULL;
+    for (EnumDecl *ed = prog->enums; ed; ed = ed->next)
+        if (tibyan_name_eq(ed->name, name)) return ed;
+    return NULL;
+}
+/* نوع معلن باسم لا وجود له: الرسالة تقول الحقيقة بحسب ما وجدناه.
+   اسم تعداد ليس نوعًا (قيمه تُستعمل مباشرة بلا نوع معلن)، وغير الموجود
+   بنية أو تعدادًا يقال له «غير معرّف» بالاسم نفسه لا «لا يناسب بنية». */
 static void check_type_exists(Checker *c, const char *file, int line,
                               Type t, const char *tn) {
-    if (t == TY_STRUCT && !find_struct(c->prog, tn)) {
-        char msg[256];
-        snprintf(msg, sizeof msg, "بنية غير معرّفة: %s", tn ? tn : "?");
-        tibyan_error(file, line, msg, "عرّفها أولًا بـ «سجل الاسم:» ثم حقولها بمسافة بادئة");
+    if (t != TY_STRUCT) return;
+    if (find_struct(c->prog, tn)) return;
+    char msg[256];
+    if (find_enum(c->prog, tn)) {
+        snprintf(msg, sizeof msg,
+                 "«%s» اسم تعداد لا نوع: قيم التعداد تُستعمل بلا نوع معلن", tn);
+        tibyan_error(file, line, msg,
+                     "اكتب: متغير الاسم = القيمة بلا نوع، مثل: متغير ف = صيف");
     }
+    snprintf(msg, sizeof msg, "النوع غير معرّف: %s", tn ? tn : "?");
+    tibyan_error(file, line, msg,
+                 "استخدم نوعًا من الثمانية (صحيح، عشري، نص، قائمة، قاموس، منطقي، أي، فراغ) "
+                 "أو عرّف بنية بـ «سجل الاسم:» ثم حقولها بمسافة بادئة؛ "
+                 "واسم التعداد ليس نوعًا: قيمه تُستعمل بلا نوع معلن");
 }
 static void add_var(Checker *c, char *name, Type t, char *tn, bool is_const) {
     Var *v = tibyan_xmalloc(sizeof *v);
@@ -486,6 +504,9 @@ static void check_one_stmt(Checker *c, Stmt *s) {
                 snprintf(msg, sizeof msg, "المتغير %s معرّف من قبل في هذا النطاق", s->name);
                 tibyan_error(s->file, s->line, msg, "اختر اسمًا آخر أو احذف التعريف المكرر");
             }
+            /* اسم النوع أولًا: «متغير ف: فصل = صيف» الخطأ فيه اسم التعداد
+               لا القيمة، فرسالة «النوع صحيح لا يناسب بنية» كانت تضلّل */
+            check_type_exists(c, s->file, s->line, s->decl_type, s->decl_type_name);
             if (s->expr) {
                 Type t = check_expr(c, s->expr);
                 if (t == TY_VOID)
@@ -799,6 +820,7 @@ void typecheck_program(Program *prog) {
             if (lookup(&gc, g->name))
                 tibyan_error(g->file, g->line, "ثابت عام مكرر الاسم",
                              "اختر اسمًا آخر للثابت");
+            check_type_exists(&gc, g->file, g->line, g->decl_type, g->decl_type_name);
             Type t = check_expr(&gc, g->expr);
             if (g->decl_type == TY_UNKNOWN) {
                 g->decl_type = t;
