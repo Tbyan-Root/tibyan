@@ -33,6 +33,12 @@ missing = sorted(n for n in expected if n not in rows)
 bad = sorted(r for r in rows if r.strip() in ('', 'n'))
 
 problems = []
+COPY = 'editor/vscode/assets/مرجع-الدوال.md'
+if not os.path.exists(COPY):
+    problems.append('نسخة الإضافة غير موجودة: %s' % COPY)
+elif io.open(COPY, encoding='utf-8').read() != doc:
+    problems.append('نسخة الإضافة تخالف المرجع: شغّل python3 tools/gen_reference.py --write')
+
 if missing:
     problems.append('دوال في المصدر بلا صف في المرجع: %s' % '، '.join(missing))
 if bad:

@@ -4,7 +4,7 @@
 الفكرة: الدليل يجب أن يكون مطابقًا للكود دائمًا، فلا نكتب التواقيع بيدنا.
 الاستخدام: python3 tools/gen_reference.py > دليل/مرجع-الدوال.md
 """
-import io, re, glob, os
+import io, re, glob, os, sys
 
 AR = {
     'TY_INT': 'صحيح', 'TY_DOUBLE': 'عشري', 'TY_BOOL': 'منطقي', 'TY_STRING': 'نص',
@@ -152,4 +152,14 @@ always = builtins.get('دائمًا', [])
 if always:
     section('دوال متاحة دائمًا (بلا استيراد)', always)
 
-print('\n'.join(out))
+text = '\n'.join(out) + '\n'
+if '--write' in sys.argv[1:]:
+    import os
+    for path in ('دليل/مرجع-الدوال.md', 'editor/vscode/assets/مرجع-الدوال.md'):
+        d = os.path.dirname(path)
+        if d and not os.path.isdir(d):
+            os.makedirs(d, exist_ok=True)
+        io.open(path, 'w', encoding='utf-8').write(text)
+    print('كُتب المرجع في %d ملفًا (%d سطرًا)' % (2, len(text.split('\n'))))
+else:
+    print(text)
