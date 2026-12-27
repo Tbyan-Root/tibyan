@@ -1,0 +1,38 @@
+# تبيان (Tibyan)
+
+> لغة برمجة عربية أصلية: المصدر ملفات `.tbn`، الكلمات المفتاحية ورسائل الخطأ بالعربية،
+> والمترجم C11 صافٍ يترجم إلى C وينادي `cc` لينتج ملفًا تنفيذيًا أصليًا. الكتل بمسافة
+> بادئة ٤، بلا أقواس معقوفة، والأنواع ثمانية: صحيح، عشري، منطقي، نص، قائمة، قاموس، أي، فراغ.
+> المترجم: `tibyan check ملف.tbn` للفحص، و`tibyan run ملف.tbn` للتشغيل.
+
+## ابدأ من هنا
+
+- [AGENTS.md](https://github.com/Tbyan-Root/tibyan/blob/main/AGENTS.md): مرجع واحد لمن يكتب تبيان:
+  النحو، الكلمات المحجوزة، الأنواع، أهم ٦٠ دالة بتوقيعها، برنامج كامل، والفخاخ. **اقرأه أولًا.**
+- [README.md](https://github.com/Tbyan-Root/tibyan/blob/main/README.md): ما هي اللغة، البناء والتثبيت، الأوامر، وما يعمل وما لا يعمل.
+- [دليل-تبيان.md](https://github.com/Tbyan-Root/tibyan/blob/main/دليل-تبيان.md): فهرس الدليل العربي الكامل.
+- [دليل/مواصفات-اللغة.md](https://github.com/Tbyan-Root/tibyan/blob/main/دليل/مواصفات-اللغة.md): النحو كاملًا بالعمليات وأولوياتها.
+- [دليل/مرجع-الدوال.md](https://github.com/Tbyan-Root/tibyan/blob/main/دليل/مرجع-الدوال.md): كل دوال المكتبة القياسية بتوقيعاتها، مولّد من المصدر.
+
+## أساسيات لا تُكسر
+
+- مسافة بادئة ٤ مسافات لكل مستوى، لا تاب. الكتلة تُفتح بـ`:` آخر السطر. التعليق `#`.
+- بلا أقواس معقوفة في النحو. `{}` للقاموس وحده، وداخل النص القوس استيفاء: `"{{"` لقوس حرفي.
+- المتغير في المستوى الأعلى ليس عامًّا: استخدم `ثابت` أو مرّر معاملًا.
+- البنية تُمرَّر بالقيمة. مفتاح القاموس نص دائمًا.
+- `تحويل_نص` يعطي أرقامًا عربية-هندية، فلا تبنِ JSON به: استخدم `جيسون_توليد` أو `صحيح_إلى_نص`.
+- كل دالة تحتاج `استورد "اسم_المكتبة"` قبل ندائها.
+- الإزاحة خارج ٠-٦٣ خطأ تشغيل، وحد عمق النداء ٢٠٤٨، وحد التداخل ١٢٧ كتلة.
+- شغّل `tibyan check` قبل التسليم: أخطاء المترجم عربية وفيها سطر `الإصلاح:`.
+
+## أمثلة تعمل
+
+- [examples/](https://github.com/Tbyan-Root/tibyan/tree/main/examples): من الطباعة والحساب إلى خادم ويب وSQLite ومقابس وJSON وخيوط.
+- [examples/خادم-ويب.tbn](https://github.com/Tbyan-Root/tibyan/blob/main/examples/خادم-ويب.tbn)، [examples/قاعدة-بيانات.tbn](https://github.com/Tbyan-Root/tibyan/blob/main/examples/قاعدة-بيانات.tbn)، [examples/بيانات-json.tbn](https://github.com/Tbyan-Root/tibyan/blob/main/examples/بيانات-json.tbn).
+
+## Optional
+
+- [دليل/المكتبات-القياسية.md](https://github.com/Tbyan-Root/tibyan/blob/main/دليل/المكتبات-القياسية.md): شرح كل دالة بمثال ومخرج.
+- [دليل/الويب-والخادم.md](https://github.com/Tbyan-Root/tibyan/blob/main/دليل/الويب-والخادم.md): خادم HTTP وTLS وSSE ومقابس الويب.
+- [دليل/القواعد-والتخزين.md](https://github.com/Tbyan-Root/tibyan/blob/main/دليل/القواعد-والتخزين.md): تخزين على القرص وSQLite.
+- [man/tibyan.1](https://github.com/Tbyan-Root/tibyan/blob/main/man/tibyan.1): صفحة الدليل العربية للأوامر.

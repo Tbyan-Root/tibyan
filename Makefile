@@ -57,6 +57,8 @@ test: tibyan editor-test playground/playground
 	sh مشاريع/اختبار_المشاريع.sh ./tibyan
 	@if command -v python3 >/dev/null 2>&1; then python3 tools/check_reference.py; \
 	 else echo "skip - مرجع الدوال (لا python3)"; fi
+	@if command -v python3 >/dev/null 2>&1; then python3 tools/gen_agents_md.py --check; \
+	 else echo "skip - AGENTS.md (لا python3)"; fi
 	sh tests/playground_test.sh ./tibyan
 	./tibyan test tests
 	sh tests/test_command_test.sh ./tibyan
