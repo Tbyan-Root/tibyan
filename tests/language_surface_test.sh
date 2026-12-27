@@ -684,6 +684,144 @@ fi
 expect_err "flate decode rejects garbage" 'استورد "بي_دي_إف"
 اطبع(فكّ("ليس ضغطًا"))' "خطأ"
 
+echo "== قارئ PNG (صور) =="
+python3 - "$TMP" <<'QZMAKE'
+import sys, zlib, struct
+d = sys.argv[1]
+def chunk(typ, data):
+    return struct.pack(">I", len(data)) + typ + data + struct.pack(">I", zlib.crc32(typ+data) & 0xffffffff)
+def paeth(a, b, c):
+    p = a + b - c; pa = abs(p-a); pb = abs(p-b); pc = abs(p-c)
+    return a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+def png(path, w, h, ctype, pixels, depth=8, interlace=0, filt=0):
+    ch = {0:1, 2:3, 4:2, 6:4}[ctype]
+    rb = w * ch
+    raw = b""
+    prev = bytes(rb)
+    for y in range(h):
+        row = bytes(pixels[y*rb:(y+1)*rb])
+        f = filt if isinstance(filt, int) else filt(y)
+        out = bytearray(rb)
+        for x in range(rb):
+            a = row[x-ch] if x >= ch else 0
+            b = prev[x]
+            c = prev[x-ch] if x >= ch else 0
+            if f == 0: out[x] = row[x]
+            elif f == 1: out[x] = (row[x] - a) & 0xff
+            elif f == 2: out[x] = (row[x] - b) & 0xff
+            elif f == 3: out[x] = (row[x] - ((a + b) >> 1)) & 0xff
+            elif f == 4: out[x] = (row[x] - paeth(a, b, c)) & 0xff
+        raw += bytes([f]) + bytes(out)
+        prev = row
+    ihdr = struct.pack(">IIBBBBB", w, h, depth, ctype, 0, 0, interlace)
+    open(path, "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+png(d + "/rgb.png", 2, 2, 2, [255,0,0, 0,255,0, 0,0,255, 255,255,255])
+png(d + "/rgba.png", 2, 1, 6, [255,0,0,128, 0,255,0,255])
+png(d + "/gray.png", 2, 1, 0, [10, 200])
+png(d + "/deep.png", 1, 1, 2, [0,0,0,0,0,0], depth=16)
+png(d + "/inter.png", 1, 1, 2, [1,2,3], interlace=1)
+for ft in range(5):
+    png(d + "/f%d.png" % ft, 4, 1, 2, [10,20,30, 40,50,60, 70,80,90, 100,110,120], filt=ft)
+px = []
+for y in range(3):
+    for x in range(3):
+        px += [x*40+y, 255-x*30, y*50, 200-y*20]
+png(d + "/mixed.png", 3, 3, 6, px, filt=lambda y: y % 5)
+open(d + "/notpng.png", "wb").write(b"hello world")
+QZMAKE
+
+expect_ok "png rgb size and pixels" "٢
+٢
+٣
+١٢
+٢٥٥
+٢٥٥
+٢٥٥" 'استورد "صور"
+استورد "بي_دي_إف"
+متغير ص: قاموس = فك_png("'"$TMP"'/rgb.png")
+اطبع(ص["العرض"])
+اطبع(ص["الارتفاع"])
+اطبع(ص["القنوات"])
+اطبع(طول_بايتات(ص["البكسلات"]))
+اطبع(بايت_عند(ص["البكسلات"]، ٠))
+اطبع(بايت_عند(ص["البكسلات"]، ٤))
+اطبع(بايت_عند(ص["البكسلات"]، ١١))'
+expect_ok "png rgba keeps alpha" "٤
+١٢٨
+٢٥٥" 'استورد "صور"
+استورد "بي_دي_إف"
+متغير ص: قاموس = فك_png("'"$TMP"'/rgba.png")
+اطبع(ص["القنوات"])
+اطبع(بايت_عند(ص["البكسلات"]، ٣))
+اطبع(بايت_عند(ص["البكسلات"]، ٧))'
+expect_ok "png all five filters decode alike" "٥
+10،20،30،40،50،60،70،80،90،100،110،120،" 'استورد "نصوص"
+استورد "صور"
+استورد "بي_دي_إف"
+متغير ن: صحيح = ٠
+متغير أول: نص = ""
+متغير متساوٍ: منطقي = صح
+طالما ن < ٥:
+    متغير ص: قاموس = فك_png("'"$TMP"'/f" + صحيح_إلى_نص(ن) + ".png")
+    متغير ب: نص = ص["البكسلات"]
+    متغير س: نص = ""
+    متغير ك: صحيح = ٠
+    طالما ك < طول_بايتات(ب):
+        س = س + صحيح_إلى_نص(بايت_عند(ب، ك)) + "،"
+        ك = ك + ١
+    لو ن == ٠:
+        أول = س
+    وإلا لو س != أول:
+        متساوٍ = خطأ
+    ن = ن + ١
+اطبع(ن)
+لو متساوٍ:
+    اطبع(أول)
+وإلا:
+    اطبع("مختلف")'
+expect_ok "png mixed filters rgba pixels" "0،255،0،200،40،225،0،200،80،195،0،200،1،255،50،180،41،225،50،180،81،195،50،180،2،255،100،160،42،225،100،160،82،195،100،160،" 'استورد "نصوص"
+استورد "صور"
+استورد "بي_دي_إف"
+متغير ص: قاموس = فك_png("'"$TMP"'/mixed.png")
+متغير ب: نص = ص["البكسلات"]
+متغير س: نص = ""
+متغير ك: صحيح = ٠
+طالما ك < طول_بايتات(ب):
+    س = س + صحيح_إلى_نص(بايت_عند(ب، ك)) + "،"
+    ك = ك + ١
+اطبع(س)'
+expect_ok "png decodes what the graphics library writes" "٤
+٣
+٣
+٣٦
+٠
+٠
+٧" 'استورد "صور"
+استورد "رسوميات"
+استورد "بي_دي_إف"
+رسم_جديد(٤، ٣)
+رسم_مستطيل(٠، ٠، ٣، ٢، ٧)
+حفظ_رسم("'"$TMP"'/رسم.png")
+متغير ص: قاموس = فك_png("'"$TMP"'/رسم.png")
+اطبع(ص["العرض"])
+اطبع(ص["الارتفاع"])
+اطبع(ص["القنوات"])
+اطبع(طول_بايتات(ص["البكسلات"]))
+اطبع(بايت_عند(ص["البكسلات"]، ٠))
+اطبع(بايت_عند(ص["البكسلات"]، ١))
+اطبع(بايت_عند(ص["البكسلات"]، ٢))'
+expect_err "png rejects grayscale" 'استورد "صور"
+فك_png("'"$TMP"'/gray.png")' "نوع ألوان PNG غير مدعوم"
+expect_err "png rejects 16 bit" 'استورد "صور"
+فك_png("'"$TMP"'/deep.png")' "عمق بتات PNG غير مدعوم"
+expect_err "png rejects interlaced" 'استورد "صور"
+فك_png("'"$TMP"'/inter.png")' "المتشابك غير مدعوم"
+expect_err "png rejects non png file" 'استورد "صور"
+فك_png("'"$TMP"'/notpng.png")' "ليس PNG"
+expect_err "png rejects missing file" 'استورد "صور"
+فك_png("/tmp/لا-توجد-صورة.png")' "لا يمكن فتح ملف الصورة"
+expect_err "png needs the import" 'فك_png("'"$TMP"'/rgb.png")' "صور"
+
 echo "== كاتب PNG =="
 cat > "$TMP/png.tbn" <<EOF
 استورد "رسوميات"
