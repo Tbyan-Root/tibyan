@@ -106,9 +106,31 @@ static int run_argv(char *const argv[]) {
 #endif
 }
 
-/* تشغيل مترجم C بصمت: C تفصيلة تنفيذ، وأخطاؤه الخام لا تصل المستخدم.
-   TIBYAN_DEBUG_CC=1 يُظهرها للتشخيص. */
+/* آخر ما قاله مترجم C، وأول عشرة أسطر منه تُعرض عند الفشل: فشل cc ليس
+   دائمًا «غير مثبت»، وقد يكون رمزًا ناقصًا أو C مولّدًا تالفًا، وإخفاء
+   سببه يحوّل كل عطل إلى رسالة واحدة مضلّلة. */
+static char cc_err[4096];
+static bool cc_missing;
+
+static void print_cc_err(void) {
+    if (!cc_err[0]) return;
+    fprintf(stderr, "ما قاله مترجم C (أول عشرة أسطر):\n");
+    int lines = 0;
+    for (char *line = cc_err; *line && lines < 10; lines++) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = 0;
+        fprintf(stderr, "  %s\n", line);
+        if (!nl) break;
+        line = nl + 1;
+    }
+}
+
+/* تشغيل مترجم C بصمت: C تفصيلة تنفيذ، وأخطاؤه الخام لا تصل المستخدم
+   إلا عند الفشل، وأول أسطرها تُعرض ليُعرف السبب.
+   TIBYAN_DEBUG_CC=1 يُظهر كل شيء للتشخيص. */
 static int run_cc_quiet(char *const argv[]) {
+    cc_err[0] = 0;
+    cc_missing = false;
     if (getenv("TIBYAN_DEBUG_CC")) return run_argv(argv);
 #ifdef _WIN32
     char cmd[8192];
@@ -150,21 +172,38 @@ static int run_cc_quiet(char *const argv[]) {
     if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
     return (int)code;
 #else
+    char errpath[] = "/tmp/tibyan-cc-XXXXXX";
+    int efd = mkstemp(errpath);
     pid_t pid = fork();
-    if (pid < 0) return -1;
+    if (pid < 0) {
+        if (efd >= 0) { close(efd); unlink(errpath); }
+        return -1;
+    }
     if (pid == 0) {
         FILE *nul = fopen("/dev/null", "w");
-        if (nul) {
-            dup2(fileno(nul), STDOUT_FILENO);
-            dup2(fileno(nul), STDERR_FILENO);
-        }
+        if (nul) dup2(fileno(nul), STDOUT_FILENO);
+        if (efd >= 0) { dup2(efd, STDERR_FILENO); close(efd); }
         execvp(argv[0], argv);
         _exit(127);
     }
+    if (efd >= 0) close(efd);
     int status = 0;
-    if (waitpid(pid, &status, 0) < 0) return -1;
-    if (WIFEXITED(status)) return WEXITSTATUS(status);
-    return -1;
+    if (waitpid(pid, &status, 0) < 0) {
+        if (efd >= 0) unlink(errpath);
+        return -1;
+    }
+    int rc = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    if (efd >= 0) {
+        FILE *ef = fopen(errpath, "rb");
+        if (ef) {
+            size_t got = fread(cc_err, 1, sizeof cc_err - 1, ef);
+            cc_err[got] = 0;
+            fclose(ef);
+        }
+        unlink(errpath);
+    }
+    if (rc == 127) cc_missing = true;
+    return rc;
 #endif
 }
 
@@ -312,8 +351,11 @@ static int compile_tbn(const char *input, const char *output,
             fprintf(stderr, "خطأ في بناء الملف التنفيذي من «%s»: فشل مترجم C لبناء نسخة Windows\nالإصلاح: ثبّت zig أو mingw-w64 أو مرّر --cc بمترجم مناسب\n", input);
         else if (tess_flag >= 0)
             fprintf(stderr, "خطأ في ملف «%s»، في السطر ١: مكتبة tesseract غير مثبتة أو غير قابلة للربط\nالإصلاح: ثبّتها (Ubuntu/Debian: sudo apt install libtesseract4 أو libtesseract5)، ثم نزّل ملف اللغة ara.traineddata إلى مجلد tessdata\n", input);
+        else if (cc_missing)
+            fprintf(stderr, "خطأ في بناء الملف التنفيذي من «%s»: مترجم C غير موجود\nالإصلاح: ثبّت cc أو gcc أو clang، أو مرّر --cc بمترجم موجود\n", input);
         else
-            fprintf(stderr, "خطأ في بناء الملف التنفيذي من «%s»: فشل مترجم C\nالإصلاح: تأكد من تثبيت cc أو gcc أو clang، أو مرّر --cc بمترجم موجود\n", input);
+            fprintf(stderr, "خطأ في بناء الملف التنفيذي من «%s»: مترجم C رفض بناء C المولّد\nالإصلاح: اقرأ ما قاله المترجم تحت، أو احفظ C المولّد بـ--emit-c وأرسله مع البلاغ\n", input);
+        if (!windows && !cc_missing) print_cc_err();
         return 1;
     }
     return 0;

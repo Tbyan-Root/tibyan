@@ -388,13 +388,28 @@ static Expr *parse_unary(Parser *p) {
 }
 
 typedef Expr *(*ParseFn)(Parser *);
+/* سلسلة عمليات في سطر واحد تُبنى شجرة يسارية عميقة، وكل مرحلة بعد
+   المحلل (فحص الأنواع، توليد الكود) تنزل عليها بالعودية، فسلسلة بلا
+   حد تُفجّر المكدس بلا رسالة. الحد هنا أعلى من أي سطر واقعي وأقل من
+   الانفجار بمسافة أمان. */
+#define MAX_CHAIN_OPS 12000
+
 static Expr *parse_binary_level(Parser *p, ParseFn sub,
                                 const TokenKind *kinds, const char **ops, size_t nops) {
     Expr *left = sub(p);
+    int chain = 0;
     for (;;) {
         size_t k;
         for (k = 0; k < nops; k++) if (cur(p)->kind == kinds[k]) break;
         if (k == nops) return left;
+        if (++chain > MAX_CHAIN_OPS) {
+            char msg[192], lim[32];
+            tibyan_arabic_number(MAX_CHAIN_OPS, lim, sizeof lim);
+            snprintf(msg, sizeof msg,
+                     "سطر فيه أكثر من %s عملية متتالية: أطول من أن يُترجم", lim);
+            parse_error(p, cur(p)->file, cur(p)->line, msg,
+                        "قسّم التعبير على متغيرات وسيطة أو أسطر، أو استخدم قائمة واجمعها في حلقة");
+        }
         Token *t = advance(p);
         Expr *e = new_expr(EX_BINARY, t);
         e->str = tibyan_xstrdup(ops[k]);

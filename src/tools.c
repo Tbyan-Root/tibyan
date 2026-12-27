@@ -215,15 +215,19 @@ static bool fmt_scan(const char *src, FTokList *out) {
                       tok_line, blank);
             continue;
         }
-        if (c == '"' || (c == '$' && s[i+1] == '"')) {
+        if (c == '"' || c == '\'' ||
+            (c == '$' && (s[i+1] == '"' || s[i+1] == '\''))) {
+            /* النص بعلامة مزدوجة أو مفردة، كما يقبله المحلل المعجمي تمامًا:
+               المنسّق لا يرفض ملفًا يشغّله المترجم */
             size_t start = i;
             if (c == '$') i++;
+            unsigned char quote = s[i];
             i++; /* opening quote */
-            while (s[i] && s[i] != '"' && s[i] != '\n') {
+            while (s[i] && s[i] != quote && s[i] != '\n') {
                 if (s[i] == '\\' && s[i+1]) i++;
                 i++;
             }
-            if (s[i] == '"') i++;
+            if (s[i] == quote) i++;
             ftok_push(out, FT_STR, (const char *)s + start, i - start,
                       tok_line, blank);
             continue;
