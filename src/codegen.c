@@ -1247,9 +1247,11 @@ static void gen_stmts(Stmt *s, Type ret) {
 #include "runtime_text.h"
 #include "runtime_sqlite_text.h"
 #include "runtime_threads_text.h"
+#include "runtime_pdf_text.h"
 
 bool tbn_needs_sqlite = false;
 bool tbn_needs_threads = false;
+bool tbn_needs_pdf = false;
 
 static void gen_func_signature(Func *f, bool proto) {
     char *m = mangle_fn(f->name);
@@ -1356,6 +1358,14 @@ void codegen_program(Program *prog, FILE *out) {
         if (tibyan_name_eq(prog->libs[li], "خيوط")) tbn_needs_threads = true;
     if (tbn_needs_threads) {
         fputs(RUNTIME_THREADS, out);
+        fputc('\n', out);
+    }
+    /* بي_دي_إف: بايتات الملف وفكّ ضغط zlib فقط، ولا يدفع غيرها ثمنها */
+    tbn_needs_pdf = false;
+    for (size_t li = 0; li < prog->nlibs; li++)
+        if (tibyan_name_eq(prog->libs[li], "بي_دي_إف")) tbn_needs_pdf = true;
+    if (tbn_needs_pdf) {
+        fputs(RUNTIME_PDF, out);
         fputc('\n', out);
     }
     /* بنى */

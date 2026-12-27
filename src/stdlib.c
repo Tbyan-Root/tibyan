@@ -7,7 +7,8 @@
    ٣ مكتبات رسمية: رياضيات (٨ وحدات)، رسوميات، واجهات */
 static const char *LIBS[] = {
     "نظام", "ملفات", "نصوص", "مجموعات", "شبكة", "بيانات", "تشفير", "وقت", "حساب",
-    "رياضيات", "رسوميات", "واجهات", "ويب", "خادم", "تخزين", "قاعدة", "خيوط", NULL
+    "رياضيات", "رسوميات", "واجهات", "ويب", "خادم", "تخزين", "قاعدة", "خيوط",
+    "بي_دي_إف", NULL
 };
 
 bool tibyan_is_stdlib(const char *name) {
@@ -168,6 +169,18 @@ static const Builtin BUILTINS[] = {
     B("واجهات", "نافذة", "tbn_gui_window", TY_STRING, TY_STRING, TY_STRING),
     B("واجهات", "سؤال", "tbn_gui_prompt", TY_STRING, TY_STRING),
     B0("واجهات", "مفتاح", "tbn_gui_key", TY_STRING),
+    /* بي_دي_إف: بدائيات بايتات الملف وفكّ الضغط، والتحليل كله بتبيان فوقها */
+    B("بي_دي_إف", "اقرأ_بايتات", "tbn_pdf_read_bytes", TY_STRING, TY_STRING),
+    B("بي_دي_إف", "بايت_عند", "tbn_pdf_byte_at", TY_INT, TY_STRING, TY_INT),
+    B("بي_دي_إف", "مقطع_بايتات", "tbn_pdf_slice", TY_STRING, TY_STRING, TY_INT, TY_INT),
+    B("بي_دي_إف", "بحث_بايتات", "tbn_pdf_find", TY_INT, TY_STRING, TY_STRING, TY_INT),
+    B("بي_دي_إف", "بحث_عكسي", "tbn_pdf_rfind", TY_INT, TY_STRING, TY_STRING, TY_INT),
+    B("بي_دي_إف", "حد_بايتات", "tbn_pdf_span", TY_INT, TY_STRING, TY_INT, TY_STRING),
+    B("بي_دي_إف", "فك_ضغط", "tbn_pdf_inflate", TY_STRING, TY_STRING),
+    B("بي_دي_إف", "نقطة_نص", "tbn_pdf_codepoint", TY_STRING, TY_INT),
+    B("بي_دي_إف", "بايت_نص", "tbn_pdf_byte_string", TY_STRING, TY_INT),
+    B("بي_دي_إف", "مقارنة_بايتات", "tbn_pdf_compare", TY_INT, TY_STRING, TY_STRING),
+    B("بي_دي_إف", "يبدأ_ب", "tbn_pdf_starts", TY_BOOL, TY_STRING, TY_STRING),
     { NULL, NULL, NULL, TY_UNKNOWN, { TY_UNKNOWN }, 0 }
 };
 

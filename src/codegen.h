@@ -7,6 +7,7 @@
 extern bool tbn_needs_sqlite;
 /* هل يحتاج البرنامج ربط pthread؟ */
 extern bool tbn_needs_threads;
+extern bool tbn_needs_pdf;
 void codegen_program(Program *prog, FILE *out);
 char *mangle_name(const char *name);
 #endif
