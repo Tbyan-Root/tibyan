@@ -838,6 +838,7 @@ static const char *RUNTIME =
 "            return tbn_val_int(a.i % b.i);\n"
 "        }\n"
 "        if (strcmp(op, \"&\") == 0) return tbn_val_int(a.i & b.i);\n"
+"        if (strcmp(op, \"^^\") == 0) return tbn_val_int(a.i ^ b.i);\n"
 "        if (strcmp(op, \"|\") == 0) return tbn_val_int(a.i | b.i);\n"
 "        if (strcmp(op, \"<<\") == 0) return tbn_val_int(tbn_shl_i(a.i, b.i));\n"
 "        if (strcmp(op, \">>\") == 0) return tbn_val_int(tbn_shr_i(a.i, b.i));\n"

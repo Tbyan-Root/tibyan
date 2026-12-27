@@ -343,6 +343,29 @@ expect_ok "scope local shadows nothing" "٢" 'متغير س: صحيح = ١
     الراجع س
 اطبع(ف(٢))'
 
+echo "== عمليات البتات =="
+expect_ok "bit and" "٨" 'اطبع(١٢ & ١٠)'
+expect_ok "bit or" "١٤" 'اطبع(١٢ | ١٠)'
+expect_ok "bit xor" "٦" 'اطبع(٥ ^^ ٣)'
+expect_ok "bit not" "-٦" 'اطبع(~٥)'
+expect_ok "bit not of zero" "-١" 'اطبع(~٠)'
+expect_ok "bit not of minus one" "٠" 'اطبع(~-١)'
+expect_ok "bit xor of negatives" "-٤" 'اطبع(-٣ ^^ ١)'
+expect_ok "bit and binds tighter than xor" "٣" 'اطبع(٢ & ٣ ^^ ١)'
+expect_ok "bit xor binds tighter than or" "٦" 'اطبع(١ ^^ ٣ | ٤)'
+expect_ok "bit xor parenthesised compares" "صح" 'اطبع((١ ^^ ١) == ٠)'
+# الأسبقية: المقارنة أعلى من البتات، فـ١ == ٠ تُقيَّم أولًا فتصير منطقيًا داخل ^^
+expect_err "comparison binds tighter than xor" 'اطبع(١ ^^ ١ == ٠)' "صحيحين"
+expect_ok "bit xor on any value" "٦" 'متغير س: أي = ٥
+اطبع(س ^^ ٣)'
+expect_ok "bit not on any value" "-٦" 'متغير س: أي = ٥
+اطبع(~س)'
+expect_ok "power is still power, not xor" "١٠٢٤" 'اطبع(٢ ^ ١٠)'
+expect_ok "shift unchanged" "٨" 'اطبع(١ << ٣)'
+expect_err "bit xor rejects decimals" 'اطبع(١٫٥ ^^ ٢)' "صحيحين"
+expect_err "bit and rejects text" 'اطبع("أ" & ٢)' "صحيحين"
+expect_err "bit not rejects text" 'اطبع(~"أ")' "صحيحًا"
+
 echo "== الرياضيات: ظا_٢ =="
 expect_ok "atan2 quadrant 1" "٠٫٧٨٥٣٩٨١٦٣٣٩٧٤٤٨" 'استورد "رياضيات"
 اطبع(ظا_٢(١٫٠، ١٫٠))'

@@ -655,9 +655,12 @@ static void gen_expr(Expr *e) {
             fputs(strcmp(op, "<<") == 0 ? "tbn_shl_i(" : "tbn_shr_i(", O);
             gen_seq_temp(seq, 0); fputs(", ", O); gen_seq_temp(seq, 1);
             fputc(')', O);
-        } else if (strcmp(op, "&") == 0 || strcmp(op, "|") == 0) {
+        } else if (strcmp(op, "&") == 0 || strcmp(op, "|") == 0 ||
+                   strcmp(op, "^^") == 0) {
+            /* ^^ هي أو الحصرية في تبيان، و^ في C؛ ^ وحدها في تبيان هي الأس */
             fputc('(', O); gen_seq_temp(seq, 0);
-            fprintf(O, " %s ", op); gen_seq_temp(seq, 1);
+            fprintf(O, " %s ", strcmp(op, "^^") == 0 ? "^" : op);
+            gen_seq_temp(seq, 1);
             fputc(')', O);
         } else if (strcmp(op, "^") == 0) {
             if (e->type == TY_INT) {

@@ -296,7 +296,7 @@ static bool fmt_scan(const char *src, FTokList *out) {
         }
         static const char *ops[] = {
             "->", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=",
-            "/=", "%=", "++", "--", "<<", ">>", "..", NULL
+            "/=", "%=", "++", "--", "<<", ">>", "^^", "..", NULL
         };
         bool matched = false;
         for (int k = 0; ops[k]; k++) {

@@ -836,6 +836,7 @@ static TBN_UNUSED TbnValue tbn_val_binary(TbnValue a, TbnValue b, const char *op
             return tbn_val_int(a.i % b.i);
         }
         if (strcmp(op, "&") == 0) return tbn_val_int(a.i & b.i);
+        if (strcmp(op, "^^") == 0) return tbn_val_int(a.i ^ b.i);
         if (strcmp(op, "|") == 0) return tbn_val_int(a.i | b.i);
         if (strcmp(op, "<<") == 0) return tbn_val_int(tbn_shl_i(a.i, b.i));
         if (strcmp(op, ">>") == 0) return tbn_val_int(tbn_shr_i(a.i, b.i));
