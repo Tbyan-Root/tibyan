@@ -182,6 +182,7 @@ static const Builtin BUILTINS[] = {
     B("رياضيات", "معكوس_جا", "tbn_math_asin", TY_DOUBLE, TY_DOUBLE),
     B("رياضيات", "معكوس_جتا", "tbn_math_acos", TY_DOUBLE, TY_DOUBLE),
     B("رياضيات", "معكوس_ظا", "tbn_math_atan", TY_DOUBLE, TY_DOUBLE),
+    B("رياضيات", "ظا_٢", "tbn_math_atan2", TY_DOUBLE, TY_DOUBLE, TY_DOUBLE),
     B("رياضيات", "لو_طبيعي", "tbn_math_ln", TY_DOUBLE, TY_DOUBLE),
     B("رياضيات", "لو_عشري", "tbn_math_log10", TY_DOUBLE, TY_DOUBLE),
     B("رياضيات", "مساحة_دائرة", "tbn_geo_circle_area", TY_DOUBLE, TY_DOUBLE),

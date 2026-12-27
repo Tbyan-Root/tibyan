@@ -1363,6 +1363,10 @@ static TBN_UNUSED double tbn_math_acos(double v) {
     return acos(v);
 }
 static TBN_UNUSED double tbn_math_atan(double v) { return atan(v); }
+/* ظا_٢: الزاوية من الإحداثيين، بترتيب C نفسه (ص أولًا ثم س).
+   الفرق عن معكوس_ظا أن الربع معلوم: (١،١) و(-١،-١) لهما الظل نفسه،
+   وظا_٢ تفصل بينهما، وهذا ما يحتاجه تحويل الرسم إلى إحداثيات قطبية. */
+static TBN_UNUSED double tbn_math_atan2(double y, double x) { return atan2(y, x); }
 static TBN_UNUSED double tbn_math_ln(double v) {
     if (v <= 0) tbn_runtime_error("لوغاريتم عدد غير موجب", "اللوغاريتم يحتاج عددًا موجبًا");
     return log(v);
