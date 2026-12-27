@@ -1,1 +1,3 @@
 node_modules/
+# المترجم المرفق مع الإضافة مقصود أن يُرفع معها (وجذر .gitignore يتجاهل أي ملف باسم tibyan)
+!bin/linux-x64/tibyan

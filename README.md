@@ -268,7 +268,12 @@ make playground
 
 الإضافة في `editor/vscode/`: قواعد تلوين TextMate للكلمات العربية
 (مولّدة من جدول الكلمات في `src/lexer.c`)، وإعدادات اللغة (تعليق `#`،
-مسافة بادئة ٤، أقواس تُغلق تلقائيًا)، وعميل LSP بسيط يشغّل `tibyan lsp`.
+مسافة بادئة ٤، أقواس تُغلق تلقائيًا)، وعميل LSP بسيط يشغّل `tibyan lsp`،
+و**المترجم مرفقًا معها** (Linux x64 ساكن وWindows x64) فتثبيت الإضافة
+وحده يكفي بلا خطوة تانية. الإضافة تبحث عن المترجم بالترتيب: إعداد
+`tibyan.path`، ثم `tibyan` في `PATH`، ثم النسخة المرفقة. وأول مشروع فيه
+`.tbn` بلا `AGENTS.md` تحصل فيه نسخة من تعليمات اللغة مع إشعار واحد
+فيه «تراجع».
 
 من المصدر، للتجربة:
 
@@ -281,12 +286,13 @@ code .          # ثم اضغط F5
 تثبيت دائم من الحزمة الجاهزة في المستودع:
 
 ```sh
-code --install-extension editor/vscode/tibyan-0.1.0.vsix
+code --install-extension editor/vscode/tibyan-0.1.1.vsix
 ```
 
 أو ابنِ الحزمة بنفسك: `cd editor/vscode && npm install && npx @vscode/vsce package`.
-إن لم يكن `tibyan` في `PATH` فاضبط `tibyan.executablePath` في إعدادات
-الإضافة على المسار الكامل. التفصيل في `editor/vscode/README.md`.
+وإن أردت مترجمًا غير المرفق (أو كنت على macOS/ARM) فاضبط `tibyan.path`
+على المسار الكامل، أو ثبّت تبيان في `PATH`. التفصيل في
+`editor/vscode/README.md`.
 
 ### محررات أخرى
 

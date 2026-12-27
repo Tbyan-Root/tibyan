@@ -1,8 +1,8 @@
 {
   "name": "tibyan",
   "displayName": "تبيان",
-  "description": "دعم لغة تبيان في VS Code: تلوين عربي، وتشخيصات، وإكمال، ووثائق، وتنسيق عبر خادم tibyan lsp",
-  "version": "0.1.0",
+  "description": "دعم لغة تبيان في VS Code: تلوين عربي، وتشخيصات، وإكمال، ووثائق، وتنسيق — مع المترجم مرفقًا (Linux x64 وWindows x64)",
+  "version": "0.1.1",
   "publisher": "tibyan",
   "license": "MIT",
   "engines": {
@@ -52,10 +52,10 @@
     "configuration": {
       "title": "تبيان",
       "properties": {
-        "tibyan.executablePath": {
+        "tibyan.path": {
           "type": "string",
-          "default": "tibyan",
-          "markdownDescription": "مسار مترجم تبيان. الافتراضي `tibyan` من `PATH`. يقبل مسارًا كاملًا، مثل `/usr/local/bin/tibyan` أو `C:\\\\tibyan\\\\tibyan.exe`."
+          "default": "",
+          "markdownDescription": "مسار مترجم تبيان. اتركه فارغًا ليُستعمل `tibyan` من `PATH`، فإن لم يوجد فالمترجم المرفق مع الإضافة (`bin/linux-x64` أو `bin/win32-x64`)."
         },
         "tibyan.trace.server": {
           "type": "string",

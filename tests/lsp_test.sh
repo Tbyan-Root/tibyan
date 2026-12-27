@@ -11,6 +11,7 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "ok - $1"; }
+skip(){ echo "skip - $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL - $1"; }
 
 # إطار LSP: ترويسة Content-Length ثم جسم الرسالة كما هو
@@ -204,6 +205,38 @@ if grep -v 'جاهز على stdio' "$TMP/err.txt" | grep -q .; then
     sed -n '1,5p' "$TMP/err.txt"
 else
     ok "stderr نظيف من ضجيج المترجم"
+fi
+
+# ============ ١١) المترجم المرفق مع إضافة VS Code ============
+BUNDLED="editor/vscode/bin/linux-x64/tibyan"
+if [ -x "$BUNDLED" ]; then
+    if [ "$("$BUNDLED" --version 2>/dev/null)" = "$("$TIBYAN" --version 2>/dev/null)" ]; then
+        ok "المترجم المرفق في الإضافة يطابق نسخة المصدر"
+    else
+        bad "المترجم المرفق في الإضافة يطابق نسخة المصدر (أعد بناءه: انظر editor/vscode/README.md)"
+    fi
+    # نفس الحوار على الثنائي المرفق نفسه: ما يُشحن في الإضافة يخدم LSP فعلًا
+    {
+        for n in 1 2 4; do frame "$TMP/$n.json"; done
+        frame "$TMP/15.json"
+    } | "$BUNDLED" lsp > "$TMP/out2.txt" 2>/dev/null
+    if grep -qF 'متغير غير معرّف: مجهول' "$TMP/out2.txt"; then
+        ok "الثنائي المرفق نفسه يخدم LSP"
+    else
+        bad "الثنائي المرفق نفسه يخدم LSP"
+    fi
+    if [ "$(head -c 2 editor/vscode/bin/win32-x64/tibyan.exe 2>/dev/null)" = "MZ" ]; then
+        ok "نسخة ويندوز المرفقة ملف PE سليم"
+    else
+        bad "نسخة ويندوز المرفقة ملف PE سليم"
+    fi
+    if [ -s editor/vscode/assets/AGENTS.md ]; then
+        ok "نسخة AGENTS.md المرفقة موجودة"
+    else
+        bad "نسخة AGENTS.md المرفقة موجودة"
+    fi
+else
+    skip "المترجم المرفق مع الإضافة (لا يوجد $BUNDLED)"
 fi
 
 echo "---"
