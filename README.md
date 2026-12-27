@@ -23,13 +23,13 @@ sh install.sh   # تثبيت في ~/.local من المصدر أو الحزمة
 تثبيت من المصدر بأمر واحد:
 
 ```sh
-git clone https://github.com/Tbyan-Root/tibyan-c && cd tibyan-c && sh install.sh
+git clone https://github.com/Tbyan-Root/tibyan && cd tibyan && sh install.sh
 ```
 
 وحين تُنشر حزمة في صفحة الإصدارات، تثبيت بسطر واحد:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Tbyan-Root/tibyan-c/main/install.sh \
+curl -fsSL https://raw.githubusercontent.com/Tbyan-Root/tibyan/main/install.sh \
   | TIBYAN_RELEASE_URL=<رابط الحزمة.tar.gz> sh
 ```
 
