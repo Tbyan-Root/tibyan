@@ -70,6 +70,11 @@ static TBN_UNUSED void tbn_call_leave(void) {
 typedef struct { const char *file; int line; const char *func; } TbnLoc;
 static const TbnLoc tbn_loc_main = { "?", 1, "الرئيسية" };
 static TBN_TLS const TbnLoc *tbn_loc = &tbn_loc_main;
+/* موضع المستدعي لكل إطار نداء: عند دخول أي دالة نحفظ موقع سطر النداء،
+   فتعرف الدالة (ومكتبة اختبار فوقها) من أين نُوديت. السقف أكبر من عمق
+   النداء الافتراضي، وما فوقه يبقى بلا موضع معلوم لا انهيار. */
+#define TBN_CALLER_LOC_MAX 1024
+static TBN_TLS const TbnLoc *tbn_caller_loc[TBN_CALLER_LOC_MAX];
 /* ماكرو لا نداء وكتابة مؤشر واحد: يُضبط قبل كل جملة حتى في الحلقات */
 #define tbn_set_loc(file_, line_, func_) do { \
     static const TbnLoc tbn_loc_here = { (file_), (line_), (func_) }; \
@@ -139,6 +144,10 @@ static TBN_UNUSED void tbn_try_push(jmp_buf *jb) {
     }
 }
 static TBN_UNUSED void tbn_call_enter(void) {
+    /* نحفظ موضع سطر النداء قبل الدخول: التوقّع في إطار اختبار يعرف به
+       من أي سطر في ملف الاختبار نُودي، بلا معامل سطر إضافي. */
+    if (tbn_call_depth < TBN_CALLER_LOC_MAX)
+        tbn_caller_loc[tbn_call_depth] = tbn_loc;
     if (++tbn_call_depth > tbn_max_call_depth) {
         char msg[256];
         tbn_call_depth--;
@@ -2714,6 +2723,43 @@ static TBN_UNUSED TbnString *tbn_read_line(void) {
     size_t n = strlen(buf);
     while (n > 0 && (buf[n-1] == '\n' || buf[n-1] == '\r')) buf[--n] = 0;
     return tbn_str_new(buf);
+}
+/* سطر النداء الحالي: سطر المستدعي كما رآه المولّد عند النداء، و٠ لو
+   غير معلوم (نداء من المستوى الأعلى مثلًا). */
+static TBN_UNUSED int64_t tbn_caller_line(void) {
+    if (tbn_call_depth <= 0 || tbn_call_depth > TBN_CALLER_LOC_MAX) return 0;
+    const TbnLoc *l = tbn_caller_loc[tbn_call_depth - 1];
+    return (l && l->line > 0) ? l->line : 0;
+}
+/* ملف النداء الحالي، أو "?" لو غير معلوم. */
+static TBN_UNUSED TbnString *tbn_caller_file(void) {
+    if (tbn_call_depth <= 0 || tbn_call_depth > TBN_CALLER_LOC_MAX)
+        return tbn_str_new("?");
+    const TbnLoc *l = tbn_caller_loc[tbn_call_depth - 1];
+    return tbn_str_new((l && l->file) ? l->file : "?");
+}
+/* نوع القيمة بالعربية: يمكّن إطار اختبار من شرح فرق النوعين في رسالة
+   الفشل بدل «القيمتان مختلفتان» بلا سبب. */
+static TBN_UNUSED TbnString *tbn_value_type_name(TbnValue v) {
+    switch (v.tag) {
+    case 0: return tbn_str_new("صحيح");
+    case 1: return tbn_str_new("عشري");
+    case 2: return tbn_str_new("منطقي");
+    case 3: return tbn_str_new("نص");
+    case 4: return tbn_str_new("قائمة");
+    case 5: return tbn_str_new("قاموس");
+    default: return tbn_str_new("عدم");
+    }
+}
+/* المللي ثانية من ساعة رتيبة: قياس زمن تشغيل لا يتأثر بضبط ساعة النظام */
+static TBN_UNUSED int64_t tbn_now_ms(void) {
+#ifdef _WIN32
+    return (int64_t)GetTickCount64();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+#endif
 }
 static TBN_UNUSED void tbn_assert(bool cond, TbnString *msg) {
     if (!cond) {
