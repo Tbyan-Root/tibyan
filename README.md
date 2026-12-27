@@ -20,8 +20,18 @@ make release    # حزمة إصدار في dist/ مع بصمات SHA-256
 sh install.sh   # تثبيت في ~/.local من المصدر أو الحزمة
 ```
 
-تثبيت بسطر واحد من حزمة منشورة:
-`curl -fsSL <رابط install.sh> | TIBYAN_RELEASE_URL=<رابط الحزمة> sh`
+تثبيت من المصدر بأمر واحد:
+
+```sh
+git clone https://github.com/Tbyan-Root/tibyan-c && cd tibyan-c && sh install.sh
+```
+
+وحين تُنشر حزمة في صفحة الإصدارات، تثبيت بسطر واحد:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Tbyan-Root/tibyan-c/main/install.sh \
+  | TIBYAN_RELEASE_URL=<رابط الحزمة.tar.gz> sh
+```
 
 ## مثال
 
