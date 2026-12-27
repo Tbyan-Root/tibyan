@@ -173,6 +173,24 @@ static bool has_suffix(const char *s, const char *suf) {
     return a >= b && strcmp(s + a - b, suf) == 0;
 }
 
+/* عدد يكتبه المستخدم على سطر الأوامر: الأرقام العربية ٠١٢٣ مقبولة كما في
+   اللغة نفسها، فلا يصير «tibyan bench prog.tbn ٣» تكرارًا واحدًا بصمت */
+static int tbn_count_arg(const char *s) {
+    char buf[32];
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p && o + 1 < sizeof buf; p++) {
+        if (p[0] == 0xD9 && p[1] >= 0xA0 && p[1] <= 0xA9) { /* ٠..٩ */
+            buf[o++] = (char)('0' + (p[1] - 0xA0));
+            p++;
+        } else if (*p >= '0' && *p <= '9') {
+            buf[o++] = (char)*p;
+        }
+    }
+    buf[o] = 0;
+    int v = atoi(buf);
+    return v < 1 ? 1 : v;
+}
+
 static int compile_tbn(const char *input, const char *output,
                        const char *cc, const char *target, const char *emit_c) {
     tibyan_arena_begin();
@@ -329,7 +347,7 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "bench") == 0) {
         if (argc < 3) { usage(); return 1; }
-        int times = argc > 3 ? atoi(argv[3]) : 5;
+        int times = argc > 3 ? tbn_count_arg(argv[3]) : 5;
         if (times < 1) times = 1;
         char tmpbin[1024];
 #ifdef _WIN32
